@@ -1,0 +1,32 @@
+# Release manifest SHA-256: $manifest
+class RexImSelect < Formula
+  desc "Switch input sources for Vim, Neovim and shells locally or over Rex"
+  homepage "https://github.com/nshcr/rex-im-select"
+  version "$version"
+  license "MIT"
+
+  on_macos do
+    url "https://github.com/nshcr/rex-im-select/releases/download/v#{version}/rex-im-select-macos-universal.tar.gz"
+    sha256 "$macos"
+  end
+
+  on_linux do
+    on_arm do
+      url "https://github.com/nshcr/rex-im-select/releases/download/v#{version}/rex-im-select-linux-aarch64.tar.gz"
+      sha256 "$arm"
+    end
+    on_intel do
+      url "https://github.com/nshcr/rex-im-select/releases/download/v#{version}/rex-im-select-linux-x86_64.tar.gz"
+      sha256 "$intel"
+    end
+  end
+
+  def install
+    bin.install "rex-im-select"
+    doc.install "NOTICES.txt"
+  end
+
+  test do
+    assert_equal "rex-im-select #{version}", shell_output("#{bin}/rex-im-select --version").strip
+  end
+end

@@ -1,0 +1,183 @@
+name: Release
+run-name: ${{ inputs.publish && 'Publish' || 'Preview' }} ${{ inputs.tag }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag matching Cargo.toml (vX.Y.Z)
+        type: string
+        required: true
+      publish:
+        description: Sign, notarize, publish and update Homebrew
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.tag }}
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    outputs:
+      reuse: ${{ steps.check.outputs.reuse }}
+    steps:
+      - &checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH: ${{ inputs.publish }}
+        run: python3 scripts/release.py preflight >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: preflight
+    if: needs.preflight.outputs.reuse != 'true'
+    uses: ./.github/workflows/ci.yml
+    with:
+      package: true
+
+  sign:
+    if: inputs.publish
+    needs: build
+    runs-on: macos-latest
+    steps:
+      - *checkout
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages-macOS
+          path: target/dist
+      - name: Sign both architectures with Developer ID
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          MACOS_TEAM_ID: ${{ secrets.MACOS_TEAM_ID }}
+        run: bash scripts/macos.sh sign
+      - uses: actions/upload-artifact@v7
+        with:
+          name: signed-macos
+          path: target/signed/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  submit:
+    needs: sign
+    runs-on: macos-latest
+    outputs:
+      submission: ${{ steps.apple.outputs.submission }}
+    steps:
+      - *checkout
+      - uses: actions/download-artifact@v8
+        with:
+          name: signed-macos
+          path: target/signed
+      - id: apple
+        env: &notary
+          MACOS_TEAM_ID: ${{ secrets.MACOS_TEAM_ID }}
+          APPLE_NOTARIZATION_KEY_ID: ${{ secrets.APPLE_NOTARIZATION_KEY_ID }}
+          APPLE_NOTARIZATION_ISSUER_ID: ${{ secrets.APPLE_NOTARIZATION_ISSUER_ID }}
+          APPLE_NOTARIZATION_PRIVATE_KEY: ${{ secrets.APPLE_NOTARIZATION_PRIVATE_KEY }}
+        run: bash scripts/macos.sh submit
+
+  notarize:
+    needs: submit
+    env:
+      SUBMISSION_ID: ${{ needs.submit.outputs.submission }}
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - *checkout
+      - name: Wait for Apple's decision on the existing submission
+        env: *notary
+        run: bash scripts/macos.sh wait
+
+  assemble:
+    needs: [build, notarize]
+    if: >-
+      !cancelled() && needs.build.result == 'success' &&
+      (!inputs.publish || needs.notarize.result == 'success')
+    runs-on: ubuntu-latest
+    outputs:
+      artifact: ${{ steps.archive.outputs.artifact-id }}
+    steps:
+      - *checkout
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages-Linux
+          path: target/dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.publish && 'signed-macos' || 'packages-macOS' }}
+          path: target/dist
+      - run: python3 scripts/release.py assemble
+      - uses: actions/upload-artifact@v7
+        id: archive
+        with:
+          name: ${{ inputs.publish && 'release' || 'preview' }}-${{ inputs.tag }}
+          path: target/dist/
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    if: inputs.publish
+    needs: assemble
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - *checkout
+      - run: '[[ "$ARTIFACT" =~ ^[0-9]+$ ]]'
+        env:
+          ARTIFACT: ${{ needs.assemble.outputs.artifact }}
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.assemble.outputs.artifact }}
+          merge-multiple: true
+          path: target/dist
+      - name: Resume the draft or verify the published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release.py publish
+
+  tap:
+    needs: [preflight, publish]
+    if: >-
+      !cancelled() && inputs.publish && needs.preflight.result == 'success' &&
+      (needs.preflight.outputs.reuse == 'true' || needs.publish.result == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - uses: actions/checkout@v7
+        with:
+          repository: nshcr/homebrew-tap
+          ref: main
+          path: tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+      - name: Verify the public release and render the formula
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release.py tap
+      - name: Commit only the rex-im-select formula
+        working-directory: tap
+        run: |
+          formula=Formula/rex-im-select.rb
+          ruby -c "$formula"
+          git add -- "$formula"
+          if git diff --cached --quiet -- "$formula"; then exit 0; fi
+          git -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -m "Update rex-im-select to $TAG" --only -- "$formula"
+          git push origin HEAD:refs/heads/main
