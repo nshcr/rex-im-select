@@ -17,6 +17,7 @@ fn cli(root: &Path, args: &[&str]) -> Output {
         .env("XDG_CONFIG_HOME", root.join("config"))
         .env("ZDOTDIR", root)
         .env("REX_BLOCK", "invalid")
+        .env("REX_SERVER", "unrelated-host")
         .env("SSH_CONNECTION", "remote")
         .env_remove("REX_CONFIG")
         .env_remove("NVIM_APPNAME")
@@ -236,11 +237,172 @@ fn rex_loader_precedes_existing_return_and_preserves_trust_across_updates() {
     );
     assert_eq!(fs::read_to_string(&path).unwrap(), saved);
     let output = success(root, &["integration", "update", "rex", "--clear-hosts"]);
-    assert!(output.contains("rex config reload"));
+    assert!(output.contains("unverified"));
+    assert!(!output.contains("rex config reload"));
     let updated = fs::read_to_string(&path).unwrap();
     assert!(updated.ends_with(personal));
     assert!(!updated.contains("quoted"));
     assert_eq!(updated.matches("plugins.rex_im_select").count(), 1);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn explicit_install_entry_wins_over_an_old_alias_to_the_same_binary() {
+    use std::os::unix::fs::symlink;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let old = root.join("old");
+    let new = root.join("new bin");
+    for dir in [&old, &new] {
+        fs::create_dir(dir).unwrap();
+        symlink(BIN, dir.join("rex-im-select")).unwrap();
+    }
+    let run = |dir: &Path, action: &str| {
+        let output = Command::new(dir.join("rex-im-select"))
+            .args(["integration", action, "rex", "vscode"])
+            .env_clear()
+            .env("HOME", root)
+            .env("PATH", std::env::join_paths([&old, &new]).unwrap())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
+    run(&old, "install");
+    run(&new, "update");
+    for path in [
+        ".config/rex/init.lua",
+        "Library/Application Support/Code/User/settings.json",
+    ] {
+        let content = fs::read_to_string(root.join(path)).unwrap();
+        assert!(content.contains("new bin/rex-im-select"), "{content}");
+        assert!(!content.contains("old/rex-im-select"));
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn rex_checks_the_loaded_configuration_even_after_a_noop_update() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let rex = root.join("rex");
+    fs::write(
+        &rex,
+        r#"#!/bin/sh
+echo "probe" >> "$HOME/probes"
+test "$1" = --autostart=false && test "$2" = --timeout && test "$4 $5 $7" = 'do -e --json' || exit 1
+test -z "$REX_CLIENT$REX_BLOCK$REX_SESSION" || exit 1
+case "$6" in *server.whoami*input_source_status*) ;; *) exit 1;; esac
+test -f "$HOME/reply" || exit 1
+pid=$$
+test -f "$HOME/forwarded" && pid=0
+printf '{"caller":%s,"transport":"unix","plugin":' "$pid"
+/bin/cat "$HOME/reply"
+echo '}'
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&rex, fs::Permissions::from_mode(0o700)).unwrap();
+    let exe = root.join("rex-im-select");
+    symlink(BIN, &exe).unwrap();
+    let invoke = |action: &str, server: &str, json: bool| {
+        let mut cmd = Command::new(&exe);
+        if json {
+            cmd.arg("--json");
+        }
+        let output = cmd
+            .args(["integration", action, "rex"])
+            .env_clear()
+            .env("PATH", root)
+            .env("HOME", root)
+            .env("REX_BLOCK", "pane")
+            .env("REX_SESSION", "session")
+            .env("REX_CLIENT", "client")
+            .env("REX_SERVER", server)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let check = |action, server| -> serde_json::Value {
+        serde_json::from_str(&invoke(action, server, true)).unwrap()
+    };
+    let server = "unix:///tmp/test-rex.sock";
+    let reply = root.join("reply");
+    let init = root.join(".config/rex/init.lua");
+    let installed = check("install", server);
+    assert_eq!(installed["rex_runtime"], "unverified");
+    let saved = fs::read_to_string(&init).unwrap();
+    let config_id = saved
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("config_id = "))
+        .unwrap()
+        .trim_end_matches(',');
+    let status = |id: &str, available| {
+        serde_json::json!({
+            "running":false, "hosts":[], "config_id":id, "tool_available":available
+        })
+        .to_string()
+    };
+    let id: String = serde_json::from_str(config_id).unwrap();
+    fs::write(&reply, status(&id, true)).unwrap();
+    let current = check("status", server);
+    assert_eq!(current["rex_runtime"], "current");
+    assert_eq!(current["rex_reload_required"], false);
+    for stale in [
+        status("different", true),
+        status(&id, false),
+        r#"{"running":false,"hosts":[]}"#.to_owned(),
+    ] {
+        fs::write(&reply, stale).unwrap();
+        for action in ["status", "update"] {
+            let report = check(action, server);
+            assert_eq!(report["rex_runtime"], "stale");
+            assert_eq!(report["rex_reload_required"], true);
+            assert_eq!(
+                report["rex_next_steps"],
+                serde_json::json!(["rex config check", "rex config reload"])
+            );
+            assert!(
+                report["files"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|f| f["status"] == "current")
+            );
+            assert!(invoke(action, server, false).contains("rex config reload"));
+            assert_eq!(fs::read_to_string(&init).unwrap(), saved);
+        }
+    }
+    for malformed in [
+        "{}",
+        "broken",
+        r#"{"running":false,"hosts":[],"config_id":"partial"}"#,
+    ] {
+        fs::write(&reply, malformed).unwrap();
+        assert_eq!(check("status", server)["rex_runtime"], "unverified");
+    }
+    fs::write(&reply, status(&id, true)).unwrap();
+    fs::write(root.join("forwarded"), "").unwrap();
+    assert_eq!(check("status", server)["rex_runtime"], "unverified");
+    let probes = root.join("probes");
+    let before = fs::read_to_string(&probes).unwrap();
+    for remote in ["dev", "ssh://example", "tcp://localhost:8686"] {
+        assert_eq!(check("status", remote)["rex_runtime"], "unverified");
+    }
+    // A launcher with a minimal PATH must neither erase nor execute a command
+    // found only in init.lua.
+    let limited = Command::new(&exe)
+        .args(["--json", "integration", "update", "rex"])
+        .env_clear()
+        .env("HOME", root)
+        .env("PATH", root.join("empty"))
+        .output()
+        .unwrap();
+    assert!(limited.status.success(), "{limited:?}");
+    assert_eq!(fs::read_to_string(&init).unwrap(), saved);
+    assert_eq!(fs::read_to_string(&probes).unwrap(), before);
 }
 
 #[cfg(any(target_os = "macos", windows))]

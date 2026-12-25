@@ -6,8 +6,7 @@ if [[ -v REX_BLOCK ]]; then
 elif [[ $OSTYPE != darwin* || -v SSH_CLIENT || -v SSH_CONNECTION || -v SSH_TTY ]]; then
   return 0
 fi
-typeset -g _rex_im_select_tool=${commands[rex-im-select]:-}
-[[ -n $_rex_im_select_tool ]] || return 0
+(( $+commands[rex-im-select] )) || return 0
 autoload -Uz add-zle-hook-widget
 typeset -g _rex_im_select_scope="zsh-$$-$RANDOM"
 typeset -gi _rex_im_select_pending=0
@@ -18,7 +17,7 @@ _rex_im_select_keymap() {
   if [[ $KEYMAP == vicmd ]] && (( ! _rex_im_select_pending )); then
     # A lost reply can follow a successful switch. Insert is safe to retry.
     _rex_im_select_pending=1
-    "$_rex_im_select_tool" --scope "$_rex_im_select_scope" normal
+    command rex-im-select --scope "$_rex_im_select_scope" normal
   elif [[ $KEYMAP == viins || $KEYMAP == main ]]; then
     _rex_im_select_insert
   fi
@@ -28,7 +27,7 @@ _rex_im_select_keymap() {
 _rex_im_select_insert() {
   emulate -L zsh
   if (( _rex_im_select_pending )); then
-    "$_rex_im_select_tool" --scope "$_rex_im_select_scope" insert && _rex_im_select_pending=0
+    command rex-im-select --scope "$_rex_im_select_scope" insert && _rex_im_select_pending=0
   fi
   return 0
 }

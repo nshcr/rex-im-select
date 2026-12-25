@@ -52,7 +52,7 @@ Start in the **focused pane where you run the editor**. Run `rex-im-select statu
 | Missing receiver | On the computer where you type, open **Input Plugin Status** from the Rex command palette. Select the host and press Enter for details. If the host is missing, [check the host list](#hosts) and reload Rex. |
 | `Waiting` or conflicting device labels | The plugin needs to identify one local Rex desktop app. Give each input computer a unique Rex device label and use it consistently across servers. |
 | `Retrying` | Run `rex --autostart=false -S dev server status --json` on the computer where you type. Replace `dev` with your host name. Fix any connection error or password prompt before retrying. |
-| `Ready` but no switch | This confirms registration only. Check focus and device labels. Run `rex do input_source_status --json` on the input computer for connection details. |
+| `Ready` but no switch | Run `rex-im-select integration status rex` on the computer where you type. After a move, a registered receiver can still use an old path. [Check the loaded configuration](#updates) first, then verify focus and device labels. |
 | No ASCII layout | Enable a keyboard such as ABC or US English on the input computer. Verify that `list` marks it `ASCII`. |
 | Commands work but Vim does nothing | Inside Vim, try `:echo exepath('rex-im-select')` and `:filter /rex_im_select/ scriptnames`. An empty result means Vim cannot find the command or plugin. Vim needs `+job`. |
 | VSCodeVim reports `Unable to find` | Check [VSCodeVim path validation](#vscodevim), especially if your Windows user directory contains spaces. |
@@ -136,6 +136,10 @@ rex-im-select integration update
 rex-im-select integration status
 ```
 
-The update preserves your host list. If you installed the Rex plugin, run `rex config check` followed by `rex config reload` on success. Restart affected editors and shells. Files marked `current` are up to date. Routine updates skip `unmanaged` files.
+Updates preserve the host list. Restart affected editors and shells to load new plugin code. If you moved the executable, run the update from its new location. This also refreshes managed VSCodeVim commands. Vim, Neovim and Zsh Vi can find a replacement on their existing `PATH`. An absolute command configured in Vim stays pinned.
+
+**Check the running Rex plugin on the input computer.** Files marked `current` are up to date on disk. A `stale` runtime still uses different settings or a missing executable. For `stale`, `inactive` or `stopped`, follow the commands shown by `rex-im-select integration status rex`. Run `rex config reload` only after `rex config check` succeeds. Then retry `rex-im-select status` in the original pane.
+
+If the runtime is `unverified`, check that `rex` is on `PATH` and that the local server is reachable. The installer never starts or reloads Rex. It skips the live check for conflicting `unmanaged` files and previews that would change the configuration. For scripts, `--json` reports `rex_runtime`, `rex_reload_required` and `rex_next_steps` alongside `files`.
 
 To remove an integration, use `integration status` to locate its files. Remove only the plugin file or the entire marked block. For Rex, remove the loader block before deleting its modules, then check and reload. For VSCodeVim, set `vim.autoSwitchInputMethod.enable` to `false`. Once all integrations are disabled, uninstall the command with `brew uninstall rex-im-select` or remove the manually installed executable.

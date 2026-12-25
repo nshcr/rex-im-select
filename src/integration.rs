@@ -19,7 +19,7 @@ const VIM: &str = include_str!("../integrations/vim/plugin/rex_im_select.vim");
 
 #[derive(Clone, Copy, PartialEq, ValueEnum)]
 enum Action {
-    /// Show managed files and available updates
+    /// Show managed files, available updates and the loaded Rex configuration
     Status,
     /// Install or refresh the selected components
     Install,
@@ -149,24 +149,47 @@ impl Args {
             }
         }
         let writing = self.action != Action::Status && !self.dry_run;
+        let runtime = plan.rex_runtime;
         let reports = if writing { plan.apply()? } else { plan.reports };
-        let reload = reports
-            .iter()
-            .any(|r| r.target == Target::Rex && matches!(r.status, "installed" | "updated"));
+        let mut steps = Vec::new();
+        if runtime.is_some()
+            && self.action == Action::Status
+            && reports
+                .iter()
+                .any(|r| r.target == Target::Rex && matches!(r.status, "update" | "missing"))
+        {
+            steps.push("rex-im-select integration update rex");
+        }
+        let reload = matches!(runtime, Some("stale" | "stopped" | "inactive"))
+            || reports
+                .iter()
+                .any(|r| r.target == Target::Rex && matches!(r.status, "installed" | "updated"));
+        if runtime != Some("unverified") && (reload || !steps.is_empty()) {
+            steps.extend(["rex config check", "rex config reload"]);
+        }
         if json {
             println!(
                 "{}",
-                serde_json::json!({"files":reports, "rex_reload_required":reload})
+                serde_json::json!({"files":reports, "rex_runtime":runtime,
+                    "rex_reload_required":reload, "rex_next_steps":steps})
             );
         } else {
             for r in reports {
                 println!("{}\t{}\t{}", r.target.name(), r.status, r.path.display());
             }
-            if reload {
+            if let Some(state) = runtime {
+                println!("Rex runtime\t{state}");
+            }
+            if runtime == Some("unverified") {
                 println!(
-                    "Rex still uses the previous configuration and host permissions until reloaded."
+                    "Check the local Rex server on the input desktop, then repeat integration status rex."
                 );
-                println!("Run rex config check and then rex config reload on this desktop.");
+            }
+            if !steps.is_empty() {
+                println!("Run these commands on this desktop in order. Stop if a command fails.");
+                for step in steps {
+                    println!("  {step}");
+                }
             }
         }
         Ok(())

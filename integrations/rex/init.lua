@@ -69,6 +69,13 @@ local function describe(link)
 end
 
 local function show_status(status)
+  if not status.tool_available then
+    rex.ui.pick {title = "Input Plugin Status", items = {{
+      id = "close", title = "Input executable missing",
+      subtitle = "Run rex-im-select integration status rex on the input desktop", detail = "Close"
+    }}}
+    return
+  end
   local items = {}
   for i, link in ipairs(status.hosts) do
     items[i] = {id = tostring(i), title = link.host, subtitle = describe(link),
@@ -126,7 +133,8 @@ return function(opts)
     name = panes.status, title = "Input Plugin Status", category = "Input Source",
     run = function(ctx)
       local running = manager and manager:running() or false
-      local status = {running = running, pid = manager and manager.pid, error = err, hosts = rex.json.array({})}
+      local status = {running = running, pid = manager and manager.pid, error = err, hosts = rex.json.array({}),
+                      config_id = opts.config_id, tool_available = rex.fs.exists(tool)}
       if running and latest then
         status.hosts, status.device = latest.hosts, latest.device
       else

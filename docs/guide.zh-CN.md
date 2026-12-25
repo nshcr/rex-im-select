@@ -55,7 +55,7 @@ install -m 755 rex-im-select "$HOME/.local/bin/rex-im-select"
 | 找不到接收端 | 在打字电脑的 Rex 命令面板里打开 **Input Plugin Status**，选中主机并按回车看详情。找不到该主机时，[核对授权列表](#hosts)并重新加载 Rex 配置。 |
 | 显示 `Waiting` 或设备名称冲突 | 插件需要识别出唯一的本地 Rex 桌面客户端。给每台打字电脑设置不同的 Rex 设备名，同一台电脑连到不同服务器时保持名字一致。 |
 | 显示 `Retrying` | 在打字电脑上运行 `rex --autostart=false -S dev server status --json`，把 `dev` 换成实际主机名。先解决连接错误或要求输入密码的问题。 |
-| 显示 `Ready` 仍无法切换 | 这只表示接收端注册成功。检查窗格焦点和设备名，在打字电脑上运行 `rex do input_source_status --json` 查看连接详情。 |
+| 显示 `Ready` 仍无法切换 | 在打字电脑上运行 `rex-im-select integration status rex`。迁移程序后，已注册的接收端可能还在使用旧路径。先[检查运行中的配置](#updates)，再核对窗格焦点和设备名。 |
 | 找不到 ASCII 布局 | 在打字电脑上启用 ABC 或美式键盘，再用 `list` 确认它标有 `ASCII`。 |
 | 命令能切换，Vim 里没反应 | 在 Vim 中运行 `:echo exepath('rex-im-select')` 和 `:filter /rex_im_select/ scriptnames`。空结果分别说明找不到命令或未加载插件。Vim 需要支持 `+job`。 |
 | VSCodeVim 提示 `Unable to find` | 查看 [VSCodeVim 路径校验](#vscodevim)，尤其是 Windows 用户目录名含空格时。 |
@@ -143,6 +143,10 @@ rex-im-select integration update
 rex-im-select integration status
 ```
 
-更新会保留授权列表。装过 Rex 插件的电脑还需运行 `rex config check`，通过后执行 `rex config reload`。重启受影响的编辑器和 Shell。标有 `current` 的文件已是最新版本，常规更新会跳过标有 `unmanaged` 的文件。
+更新会保留授权列表。重启受影响的编辑器和 Shell 以加载新插件。若迁移了程序，用新路径运行更新，已托管的 VSCodeVim 命令也会随之刷新。Vim、Neovim 和 Zsh Vi 能在现有 `PATH` 中查找迁移后的程序。Vim 中显式指定的绝对路径保持固定。
+
+**在打字电脑上检查运行中的 Rex 插件**。文件显示 `current` 表示磁盘内容已是最新。运行状态为 `stale` 则说明仍在使用其他配置，或原程序已不存在。看到 `stale`、`inactive` 或 `stopped` 时，按 `rex-im-select integration status rex` 的提示操作。只有 `rex config check` 通过后才执行 `rex config reload`，然后回到原窗格重试 `rex-im-select status`。
+
+若显示 `unverified`，检查 `PATH` 中是否有 `rex`、本机服务是否可达。安装器不会自行启动或重载 Rex。遇到 `unmanaged` 文件冲突、预览会改变配置的操作时，会跳过运行状态检查。使用脚本时，`--json` 除了 `files` 还会返回 `rex_runtime`、`rex_reload_required` 和 `rex_next_steps`。
 
 移除插件时，用 `integration status` 查找路径，只删除插件文件或带起止标记的完整配置块。移除 Rex 插件时先删除加载插件的配置块，再删除模块文件，然后检查并重新加载配置。VSCodeVim 可将 `vim.autoSwitchInputMethod.enable` 设为 `false`。停用所有插件后，运行 `brew uninstall rex-im-select` 或删除手动安装的可执行文件。

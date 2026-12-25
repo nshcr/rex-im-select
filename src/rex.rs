@@ -2,9 +2,10 @@
 //! owner and, for a remote pane, performs a request on that same connection.
 use crate::model::{Operation, Output};
 use anyhow::{Context, Result, ensure};
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 use std::{
     io::{ErrorKind, Read},
+    path::Path,
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
@@ -13,6 +14,8 @@ use std::{
 use std::os::fd::AsRawFd as Pipe;
 #[cfg(windows)]
 use std::os::windows::{io::AsRawHandle as Pipe, process::CommandExt};
+
+pub const TRANSPORT: &str = if cfg!(windows) { "named_pipe" } else { "unix" };
 
 const DISPATCH: &str = concat!(
     "local panes = (function()\n",
@@ -111,27 +114,39 @@ enum Reply {
 }
 
 fn request(block: &str, args: &str) -> Result<Reply> {
-    let until = Instant::now() + Duration::from_secs(2);
-    let mut cmd = Command::new("rex");
+    let (_pid, reply) = invoke(
+        Path::new("rex"),
+        &["-s", block, "-b", block, "-e", DISPATCH, "--args", args],
+        1700,
+    )?;
+    // A forwarded connection can have a local-looking transport and
+    // a coincidentally matching app PID. Check both ends of the RPC.
+    #[cfg(any(target_os = "macos", windows))]
+    if let Reply::Local { caller, .. } = &reply {
+        ensure!(*caller == _pid, "local Rex caller mismatch");
+    }
+    Ok(reply)
+}
+
+// Both callers pass their entire target explicitly. The installer must
+// inspect the desktop configuration even when run inside a remote pane.
+pub fn invoke<T: DeserializeOwned>(exe: &Path, args: &[&str], timeout_ms: u64) -> Result<(u32, T)> {
+    let until = Instant::now() + Duration::from_millis(timeout_ms + 300);
+    let mut cmd = Command::new(exe);
     #[cfg(windows)]
     cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
     let mut child = cmd
         .args([
             "--autostart=false",
             "--timeout",
-            "1700ms",
+            &format!("{timeout_ms}ms"),
             "do",
-            "-s",
-            block,
-            "-b",
-            block,
-            "-e",
-            DISPATCH,
-            "--args",
-            args,
-            "--json",
         ])
+        .args(args)
+        .arg("--json")
         .env_remove("REX_CLIENT")
+        .env_remove("REX_BLOCK")
+        .env_remove("REX_SESSION")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -157,14 +172,8 @@ fn request(block: &str, args: &str) -> Result<Reply> {
                     "Rex: {}",
                     String::from_utf8_lossy(&errors).trim().escape_debug()
                 );
-                let reply: Reply = serde_json::from_slice(&data).context("invalid Rex reply")?;
-                // A forwarded connection can have a local-looking transport and
-                // a coincidentally matching app PID. Check both ends of the RPC.
-                #[cfg(any(target_os = "macos", windows))]
-                if let Reply::Local { caller, .. } = &reply {
-                    ensure!(*caller == child.id(), "local Rex caller mismatch");
-                }
-                return Ok(reply);
+                let reply = serde_json::from_slice(&data).context("invalid Rex reply")?;
+                return Ok((child.id(), reply));
             }
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -185,7 +194,7 @@ pub fn dispatch(block: &str, scope: &str, op: Operation) -> Result<(String, Outp
     let args = serde_json::json!({
         "block": block,
         "pid": pid,
-        "transport": if cfg!(windows) { "named_pipe" } else { "unix" },
+        "transport": TRANSPORT,
         "scope": scope,
         "op": op
     });

@@ -12,8 +12,7 @@ if s:command ==# 'rex-im-select' && empty($REX_BLOCK)
     finish
   endif
 endif
-let s:tool = empty(s:command) ? '' : exepath(s:command)
-if empty(s:tool)
+if empty(s:command) || empty(exepath(s:command))
   finish
 endif
 
@@ -44,7 +43,14 @@ function! s:Dispatch() abort
     return
   endif
   let s:last = remove(s:pending, 0)
-  let l:args = [s:tool]
+  " An editor can outlive an installation move. Resolve before launch.
+  " Never replay a failed job that might have reached the desktop.
+  let l:tool = exepath(s:command)
+  if empty(l:tool)
+    call s:Done(0, -1)
+    return
+  endif
+  let l:args = [l:tool]
   if s:restore
     call extend(l:args, ['--scope', s:scope, s:last])
     if s:last ==# 'normal' && !empty(s:source)

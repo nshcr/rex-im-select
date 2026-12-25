@@ -111,6 +111,9 @@ return function(panes, options)
     active = id
     submit(data, deadline, function(output)
       active = nil
+      if not output and not rex.fs.exists(options.tool) then
+        return reply(event, nil, "Input executable missing. Run rex-im-select integration status rex on the input desktop")
+      end
       reply(event, output and {label = label, output = output},
             "Input operation failed on the desktop. Check foreground Rex and enabled input sources")
     end)

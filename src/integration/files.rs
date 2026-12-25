@@ -27,6 +27,7 @@ struct Edit {
 #[derive(Default)]
 pub struct Plan {
     pub reports: Vec<Report>,
+    pub rex_runtime: Option<&'static str>,
     edits: Vec<Edit>,
     owners: HashMap<PathBuf, Target>,
 }
