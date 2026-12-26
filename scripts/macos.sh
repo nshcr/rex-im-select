@@ -69,7 +69,7 @@ if [[ $1 == sign ]]; then
         --sign "$identity" "$binary"
     verify
     mkdir -p target/signed
-    tar -czf "target/signed/$archive" -C "$work" rex-im-select LICENSE NOTICES.txt
+    python3 scripts/archive.py "target/signed/$archive" "$binary" "$work/NOTICES.txt" "$work/LICENSE"
     exit 0
 fi
 

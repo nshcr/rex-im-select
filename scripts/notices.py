@@ -3,13 +3,12 @@ from collections import defaultdict
 import json
 from pathlib import Path
 import subprocess
+import sys
 
 root = Path(__file__).resolve().parents[1]
-platforms = [
-    "aarch64-apple-darwin", "x86_64-apple-darwin",
-    "aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl",
-    "x86_64-pc-windows-gnu",
-]
+platforms = sys.argv[1:]
+if not platforms:
+    raise SystemExit("Run bash scripts/build.sh --notices to include all release targets")
 metadata = json.loads(subprocess.check_output(
     ["cargo", "metadata", "--locked", "--format-version", "1",
      *(f"--filter-platform={platform}" for platform in platforms)], cwd=root,
