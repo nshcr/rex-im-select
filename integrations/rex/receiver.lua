@@ -19,7 +19,7 @@ local function connected()
   return keyboard
 end
 
-rex.every(5, connected)
+rex.every(stream.heartbeat, connected)
 register(panes, {
   name = panes.receiver(keyboard.label), owner = assert(keyboard.owner), tool = keyboard.tool,
   keyboard = connected, refresh = announce,

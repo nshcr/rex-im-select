@@ -51,7 +51,7 @@ Start in the **focused pane where you run the editor**. Run `rex-im-select statu
 | No owner or focus | Bring Rex to the foreground, click the target pane and retry. In a newly opened Windows session, press End at an empty prompt first. |
 | Missing receiver | On the computer where you type, open **Input Plugin Status** from the Rex command palette. Select the host and press Enter for details. If the host is missing, [check the host list](#hosts) and reload Rex. |
 | `Waiting` or conflicting device labels | The plugin needs to identify one local Rex desktop app. Give each input computer a unique Rex device label and use it consistently across servers. |
-| `Retrying` | Run `rex --autostart=false -S dev server status --json` on the computer where you type. Replace `dev` with your host name. Fix any connection error or password prompt before retrying. |
+| `Retrying` | The plugin automatically reconnects a stopped or unresponsive receiver. If this persists, run `rex --autostart=false --timeout 15s -S dev server status --json` on the input computer. Replace `dev` with your host name and resolve any connection error or password prompt. |
 | `Ready` but no switch | Run `rex-im-select integration status rex` on the computer where you type. After a move, a registered receiver can still use an old path. [Check the loaded configuration](#updates) first, then verify focus and device labels. |
 | No ASCII layout | Enable a keyboard such as ABC or US English on the input computer. Verify that `list` marks it `ASCII`. |
 | Commands work but Vim does nothing | Inside Vim, try `:echo exepath('rex-im-select')` and `:filter /rex_im_select/ scriptnames`. An empty result means Vim cannot find the command or plugin. Vim needs `+job`. |
@@ -60,7 +60,7 @@ Start in the **focused pane where you run the editor**. Run `rex-im-select statu
 
 ## Hosts
 
-Remote switching requires the Rex CLI on both ends. The tested server version is 1.1.0-preview.4 (API 69). On the computer where you type, check that `rex --autostart=false -S dev server status --json` succeeds without a password prompt. The plugin connects independently of any open desktop session.
+Remote switching requires the Rex CLI on both ends. The tested server version is 1.1.0-preview.4 (API 69). On the computer where you type, check that `rex --autostart=false --timeout 15s -S dev server status --json` succeeds without a password prompt. The plugin connects independently of any open desktop session.
 
 For a direct connection, use the name from `rex hosts` on the computer where you type. For more complex sessions, `-S` chooses the server managing the session and `-H` chooses where the terminal runs. Check the route with `rex-im-select status` in the resulting pane.
 

@@ -54,7 +54,7 @@ install -m 755 rex-im-select "$HOME/.local/bin/rex-im-select"
 | 找不到控制窗格的客户端，或窗格没有焦点 | 把 Rex 切到前台，点击目标窗格后重试。在 Windows 新打开的会话中，可以先在空命令行按一下 End。 |
 | 找不到接收端 | 在打字电脑的 Rex 命令面板里打开 **Input Plugin Status**，选中主机并按回车看详情。找不到该主机时，[核对授权列表](#hosts)并重新加载 Rex 配置。 |
 | 显示 `Waiting` 或设备名称冲突 | 插件需要识别出唯一的本地 Rex 桌面客户端。给每台打字电脑设置不同的 Rex 设备名，同一台电脑连到不同服务器时保持名字一致。 |
-| 显示 `Retrying` | 在打字电脑上运行 `rex --autostart=false -S dev server status --json`，把 `dev` 换成实际主机名。先解决连接错误或要求输入密码的问题。 |
+| 显示 `Retrying` | 接收进程退出或停止响应时，插件会自动重连。若一直重试，在打字电脑上运行 `rex --autostart=false --timeout 15s -S dev server status --json`，把 `dev` 换成实际主机名，检查连接报错或密码提示。 |
 | 显示 `Ready` 仍无法切换 | 在打字电脑上运行 `rex-im-select integration status rex`。迁移程序后，已注册的接收端可能还在使用旧路径。先[检查运行中的配置](#updates)，再核对窗格焦点和设备名。 |
 | 找不到 ASCII 布局 | 在打字电脑上启用 ABC 或美式键盘，再用 `list` 确认它标有 `ASCII`。 |
 | 命令能切换，Vim 里没反应 | 在 Vim 中运行 `:echo exepath('rex-im-select')` 和 `:filter /rex_im_select/ scriptnames`。空结果分别说明找不到命令或未加载插件。Vim 需要支持 `+job`。 |
@@ -64,7 +64,7 @@ install -m 755 rex-im-select "$HOME/.local/bin/rex-im-select"
 <a id="hosts"></a>
 ## 主机授权
 
-远程切换需要两端都能执行 Rex 命令，已验证的服务端版本为 1.1.0-preview.4（API 69）。在打字的电脑上，将 `dev` 换成实际主机名，确认 `rex --autostart=false -S dev server status --json` 无需输入密码就能成功。即使已有打开的桌面会话，插件也要单独建立连接。
+远程切换需要两端都能执行 Rex 命令，已验证的服务端版本为 1.1.0-preview.4（API 69）。在打字的电脑上，将 `dev` 换成实际主机名，确认 `rex --autostart=false --timeout 15s -S dev server status --json` 无需输入密码就能成功。即使已有打开的桌面会话，插件也要单独建立连接。
 
 直连远程主机时，使用打字电脑上 `rex hosts` 列出的名称。如果会话和终端分开运行，`-S` 指定管理会话的服务器，`-H` 指定运行终端的主机。打开窗格后，运行 `rex-im-select status` 查看请求走的路径。
 

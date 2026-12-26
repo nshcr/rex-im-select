@@ -7,6 +7,9 @@ local stream = dofile(dir .. "/stream.lua")
 local register = dofile(dir .. "/client.lua")
 local cfg = rex.args
 local me = assert(rex.call("server.whoami", {})).principal
+-- Allow three heartbeat intervals for a slow initial SSH handshake or a
+-- silent receiver. Editor operations have a separate, shorter deadline.
+local receiver_timeout = 3 * stream.heartbeat
 local keyboard, waiting, retry
 local links, checked = {}, {}
 
@@ -19,13 +22,17 @@ local function report()
   stream.send({device = keyboard and keyboard.label, hosts = hosts})
 end
 
-local function disconnect()
-  for _, link in pairs(links) do
-    if link.child and link.child:running() then
-      link.child:close_stdin()
-      link.child:kill()
-    end
+local function stop(link)
+  if link.child and link.child:running() then
+    link.child:close_stdin()
+    -- Give Rex a chance to unregister. A suspended child cannot handle SIGTERM.
+    link.child:kill()
+    if not link.child:wait(0.1) and link.child:running() then link.child:kill("SIGKILL") end
   end
+end
+
+local function disconnect()
+  for _, link in pairs(links) do stop(link) end
   links, keyboard = {}, nil
 end
 
@@ -64,7 +71,9 @@ end
 -- Replies go only to the requesting child. Discard late callbacks from a
 -- previous app, child process or configuration generation.
 local function receive(host, link, msg)
-  if links[host] ~= link or msg.kind == "ping" then return end
+  if links[host] ~= link or link.status.retry_at then return end
+  link.seen = rex.time.monotonic()
+  if msg.kind == "ping" then return end
   if msg.kind == "ready" then
     link.status = {host = host, state = "ready", app = msg.app, conflict = msg.conflict, host_id = msg.host_id,
                    version = msg.version, api_revision = msg.api_revision}
@@ -81,11 +90,11 @@ local function receive(host, link, msg)
 end
 
 local function start(host)
-  local link = {status = {host = host, state = "connecting"}}
+  local link = {status = {host = host, state = "connecting"}, seen = rex.time.monotonic()}
   links[host] = link
   local input = {label = keyboard.label, owner = keyboard.id, pid = keyboard.pid, tool = cfg.tool}
   link.child, link.error = rex.exec.start({
-    cfg.rex, "--autostart=false", "--timeout", "5s", "-S", host,
+    cfg.rex, "--autostart=false", "--timeout", receiver_timeout .. "s", "-S", host,
     "do", "--all", dir .. "/receiver.lua", "--args", assert(rex.json.encode(input))
   }, {
     env = {REX_BLOCK = false, REX_CLIENT = false, SSH_ASKPASS_REQUIRE = "never"},
@@ -108,10 +117,16 @@ local function connect()
     if not link or (link.status.retry_at and now >= link.status.retry_at) then
       start(host)
       changed = true
-    elseif not link.status.retry_at and (not link.child or not link.child:running()) then
-      link.status = {host = host, state = "retrying", retry_at = now + 10,
-                     error = link.error or "Receiver disconnected"}
-      changed = true
+    elseif not link.status.retry_at then
+      -- A stalled receiver can still have a live PID. Reuse its pipe traffic
+      -- and the normal retry path without polling the server or keyboard.
+      local stalled = rex.time.monotonic() - link.seen >= receiver_timeout
+      if stalled or not link.child or not link.child:running() then
+        link.status = {host = host, state = "retrying", retry_at = now + 10,
+                       error = link.error or (stalled and "Receiver unresponsive" or "Receiver disconnected")}
+        stop(link)
+        changed = true
+      end
     end
   end
   if changed then report() end

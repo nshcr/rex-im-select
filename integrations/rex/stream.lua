@@ -35,4 +35,4 @@ local function request(message)
   return reply
 end
 
-return {lines = lines, send = send, request = request}
+return {lines = lines, send = send, request = request, heartbeat = 5}
