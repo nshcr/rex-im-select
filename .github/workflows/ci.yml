@@ -3,6 +3,9 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - 'README*.md'
   pull_request:
   workflow_dispatch:
   workflow_call:
@@ -14,16 +17,22 @@ on:
 permissions:
   contents: read
 
+# Release controls its own queue. Never cancel a package build from another run.
+concurrency:
+  group: ci-${{ inputs.package && github.run_id || github.ref }}
+  cancel-in-progress: ${{ !inputs.package }}
+
 jobs:
   check:
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-latest, macos-latest]
+        runner: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.runner }}
-    concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-${{ matrix.runner }}
-      cancel-in-progress: ${{ !inputs.package }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
         with:
@@ -35,29 +44,43 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-bin: false
-          key: ${{ inputs.package && 'release' || 'ci' }}
+          key: ${{ inputs.package && runner.os != 'Windows' && 'release' || 'ci' }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Check formatting and lint the Windows target
+      - name: Check formatting and release scripts
         if: runner.os == 'Linux'
         run: |
           cargo fmt --check
+          shellcheck scripts/*.sh
+          python3 -B -m unittest discover -s scripts
+      - name: Prepare Windows GNU lint and check release notices
+        if: runner.os == 'Linux' && !inputs.package
+        run: |
           rustup target add x86_64-pc-windows-gnu
-          cargo clippy --locked --all-targets --target x86_64-pc-windows-gnu -- -D warnings
+          bash scripts/build.sh --notices > /dev/null
       - name: Lint the native ${{ runner.os }} target
         run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
-      - name: Prepare cross-compilers
-        if: inputs.package && runner.os == 'Linux'
+      - name: Test on ${{ runner.os }}
+        run: cargo test --locked
+      - name: Prepare release targets and linker
+        if: inputs.package && runner.os != 'Windows'
         run: |
-          rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-posix
-      - if: inputs.package && runner.os == 'macOS'
-        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
-      - if: inputs.package
+          # Download Rust targets while apt installs the Windows cross-linker.
+          bash scripts/build.sh --install-targets &
+          targets_pid=$!
+          if [[ "$RUNNER_OS" == Linux ]] && ! command -v x86_64-w64-mingw32-gcc-posix; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-posix
+          fi
+          wait "$targets_pid"
+      - name: Lint the Windows GNU distribution target
+        if: runner.os == 'Linux'
+        run: cargo clippy --locked --all-targets --target x86_64-pc-windows-gnu -- -D warnings
+      # Linux also builds the distributed Windows GNU executable.
+      - name: Build release archives
+        if: inputs.package && runner.os != 'Windows'
         run: bash scripts/build.sh
       - uses: actions/upload-artifact@v7
-        if: inputs.package
+        if: inputs.package && runner.os != 'Windows'
         with:
           name: packages-${{ runner.os }}
           path: target/dist/

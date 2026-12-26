@@ -17,8 +17,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: release
-  cancel-in-progress: false
+  group: ${{ inputs.publish && 'release' || format('preview-{0}', github.ref) }}
+  cancel-in-progress: ${{ !inputs.publish }}
 
 env:
   TAG: ${{ inputs.tag }}
@@ -26,6 +26,7 @@ env:
 jobs:
   preflight:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       reuse: ${{ steps.check.outputs.reuse }}
     steps:
@@ -33,7 +34,8 @@ jobs:
         uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - id: check
+      - name: Validate tag and check for an existing release
+        id: check
         env:
           GH_TOKEN: ${{ github.token }}
           PUBLISH: ${{ inputs.publish }}
@@ -50,6 +52,7 @@ jobs:
     if: inputs.publish
     needs: build
     runs-on: macos-latest
+    timeout-minutes: 10
     steps:
       - *checkout
       - uses: actions/download-artifact@v8
@@ -74,6 +77,7 @@ jobs:
   submit:
     needs: sign
     runs-on: macos-latest
+    timeout-minutes: 10
     outputs:
       submission: ${{ steps.apple.outputs.submission }}
     steps:
@@ -82,7 +86,8 @@ jobs:
         with:
           name: signed-macos
           path: target/signed
-      - id: apple
+      - name: Submit signed executable for notarization
+        id: apple
         env: &notary
           MACOS_TEAM_ID: ${{ secrets.MACOS_TEAM_ID }}
           APPLE_NOTARIZATION_KEY_ID: ${{ secrets.APPLE_NOTARIZATION_KEY_ID }}
@@ -108,6 +113,7 @@ jobs:
       !cancelled() && needs.build.result == 'success' &&
       (!inputs.publish || needs.notarize.result == 'success')
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       artifact: ${{ steps.archive.outputs.artifact-id }}
     steps:
@@ -120,7 +126,8 @@ jobs:
         with:
           name: ${{ inputs.publish && 'signed-macos' || 'packages-macOS' }}
           path: target/dist
-      - run: python3 scripts/release.py assemble
+      - name: Verify archive contents and generate SHA256SUMS
+        run: python3 scripts/release.py assemble
       - uses: actions/upload-artifact@v7
         id: archive
         with:
@@ -129,16 +136,29 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           overwrite: true
+      - name: Show the workflow artifact and checksums
+        env:
+          ARCHIVE_URL: ${{ steps.archive.outputs.artifact-url }}
+          BUILD_TYPE: ${{ inputs.publish && 'Release archives' || 'Preview' }}
+        run: |
+          {
+            printf '### [%s %s](%s)\n\n' "$BUILD_TYPE" "$TAG" "$ARCHIVE_URL"
+            echo '```text'
+            cat target/dist/SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
   publish:
     if: inputs.publish
     needs: assemble
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
       - *checkout
-      - run: '[[ "$ARTIFACT" =~ ^[0-9]+$ ]]'
+      - name: Require the assembled artifact ID
+        run: '[[ "$ARTIFACT" =~ ^[0-9]+$ ]]'
         env:
           ARTIFACT: ${{ needs.assemble.outputs.artifact }}
       - uses: actions/download-artifact@v8

@@ -1,0 +1,2 @@
+# Keep embedded integrations and shell scripts identical on all builders.
+* text=auto eol=lf
