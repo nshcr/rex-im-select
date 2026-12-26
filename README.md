@@ -8,6 +8,8 @@ rex-im-select switches and restores input methods for Vim, Neovim and interactiv
 
 Local use works in any terminal on macOS or Windows. No Rex installation is required.
 
+[Use cases](#use-cases) · [Strengths](#strengths) · [Limitations](#limitations) · [Installation](#installation) · [Acknowledgements](#acknowledgements) · [License](#license)
+
 ## Use cases
 
 - **Writing Chinese, Japanese or Korean in remote Neovim.** Commit the text and press Esc. Your Mac switches to a layout such as ABC. Type `ciw` to change the word under the cursor and your previous input method returns as Neovim enters Insert mode.
