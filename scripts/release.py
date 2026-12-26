@@ -1,9 +1,12 @@
 """Assemble and publish a release, then update its Homebrew formula."""
+from concurrent.futures import ThreadPoolExecutor
+import gzip
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import stat
 from string import Template
 import subprocess
 import sys
@@ -11,6 +14,7 @@ import tarfile
 import tomllib
 from urllib.request import urlopen
 import zipfile
+import zlib
 
 repo = "nshcr/rex-im-select"
 dist = Path("target/dist")
@@ -22,10 +26,9 @@ packages = {
 }
 archives = packages.values()
 manifest = "SHA256SUMS"
-tag = os.environ["TAG"]
+release_files = (*archives, manifest)
 version = tomllib.loads(Path("Cargo.toml").read_text())["package"]["version"]
-if not re.fullmatch(r"v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", tag) or tag != f"v{version}":
-    raise SystemExit(f"Expected a stable release tag matching Cargo.toml (v{version})")
+tag = f"v{version}"
 
 
 def checksum_manifest(hashes):
@@ -33,7 +36,7 @@ def checksum_manifest(hashes):
 
 
 def check_packages(*, assemble):
-    expected = archives if assemble else [*archives, manifest]
+    expected = archives if assemble else release_files
     if sorted(p.name for p in dist.iterdir()) != sorted(expected):
         raise SystemExit("Missing or unexpected release files")
     hashes = {}
@@ -42,15 +45,29 @@ def check_packages(*, assemble):
         if name.endswith(".zip"):
             with zipfile.ZipFile(path) as package:
                 members = package.namelist()
+                for member in package.infolist():
+                    # ZIP writers may omit the Unix file type.
+                    kind = stat.S_IFMT(member.external_attr >> 16)
+                    if not member.file_size or kind not in (0, stat.S_IFREG):
+                        raise SystemExit(f"Invalid archive member: {name}/{member.filename}")
                 if package.testzip():
                     raise SystemExit(f"Corrupt ZIP: {name}")
             binary = "rex-im-select.exe"
         else:
             binary = "rex-im-select"
-            with tarfile.open(path, "r:gz") as package:
-                members = package.getnames()
-                if binary not in members or not package.getmember(binary).mode & 0o111:
-                    raise SystemExit(f"Missing executable: {name}")
+            try:
+                with gzip.open(path) as stream, tarfile.open(fileobj=stream, mode="r:") as package:
+                    members = package.getnames()
+                    for member in package:
+                        if not member.isfile() or not member.size:
+                            raise SystemExit(f"Invalid archive member: {name}/{member.name}")
+                    if binary not in members or not package.getmember(binary).mode & 0o111:
+                        raise SystemExit(f"Missing executable: {name}")
+                    # Tar ends before the gzip trailer. Read to EOF to verify CRC and size.
+                    while stream.read(65536):
+                        pass
+            except (EOFError, gzip.BadGzipFile, zlib.error, tarfile.TarError) as error:
+                raise SystemExit(f"Corrupt tar.gz: {name}: {error}") from error
         if sorted(members) != ["LICENSE", "NOTICES.txt", binary]:
             raise SystemExit(f"Unexpected archive contents: {name}")
         hashes[name] = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -99,20 +116,38 @@ def check_target(release):
         raise SystemExit("Published tag does not point to this commit")
 
 
-def missing_assets(release, expected, *, recover=False):
+def asset_hashes(release):
     assets = {a["name"]: a for a in release["assets"]}
-    if len(assets) != len(release["assets"]) or not assets.keys() <= expected.keys():
+    if len(assets) != len(release["assets"]) or not assets.keys() <= set(release_files):
         raise SystemExit("Unexpected release assets")
-    # GitHub can leave empty placeholders after interrupted uploads.
-    placeholders = []
+    hashes = {}
     for name, asset in assets.items():
-        if recover and asset["state"] == "starter" and asset["size"] == 0 and not asset.get("digest"):
-            placeholders.append(name)
-        elif asset["state"] != "uploaded" or asset.get("digest") != f"sha256:{expected[name]}":
+        digest = asset.get("digest") or ""
+        # An interrupted upload can leave an empty placeholder on a draft.
+        if release["draft"] and asset["state"] == "starter" and asset["size"] == 0 and not digest:
+            continue
+        if asset["state"] != "uploaded" or asset["size"] <= 0 or not re.fullmatch("sha256:[0-9a-f]{64}", digest):
+            raise SystemExit(f"Invalid release asset: {name}")
+        hashes[name] = digest.removeprefix("sha256:")
+    if not release["draft"]:
+        if hashes.keys() != set(release_files):
+            raise SystemExit("Incomplete public release")
+        if hashes[manifest] != hashlib.sha256(checksum_manifest(hashes)).hexdigest():
+            raise SystemExit("Published archive digests do not match SHA256SUMS")
+    return hashes
+
+
+def missing_assets(release, expected, *, recover=False):
+    hashes = asset_hashes(release)
+    for name, digest in hashes.items():
+        if digest != expected[name]:
             raise SystemExit(f"Release asset differs from this build: {name}")
-    for name in placeholders:
-        api(f"/releases/assets/{assets.pop(name)['id']}", "--method", "DELETE")
-    return [dist / name for name in expected if name not in assets]
+    # Delete placeholders only after all completed uploads match this build.
+    if recover and release["draft"]:
+        for asset in release["assets"]:
+            if asset["state"] == "starter":
+                api(f"/releases/assets/{asset['id']}", "--method", "DELETE")
+    return [dist / name for name in expected if name not in hashes]
 
 
 def publish():
@@ -144,15 +179,17 @@ def update_formula():
     if not release or release["draft"]:
         raise SystemExit("Expected a published release")
 
-    # Verify the exact files available to Homebrew without sending credentials.
-    hashes = {}
-    for name in [*archives, manifest]:
-        with urlopen(f"https://github.com/{repo}/releases/download/{tag}/{name}", timeout=60) as asset:
-            hashes[name] = hashlib.file_digest(asset, "sha256").hexdigest()
-    if hashes[manifest] != hashlib.sha256(checksum_manifest(hashes)).hexdigest():
-        raise SystemExit("Published archives do not match SHA256SUMS")
-    if missing_assets(release, hashes):
-        raise SystemExit("Incomplete public release")
+    hashes = asset_hashes(release)
+
+    # Check the public downloads independently of the authenticated API.
+    def verify_download(name):
+        url = f"https://github.com/{repo}/releases/download/{tag}/{name}"
+        with urlopen(url, timeout=60) as asset:
+            if hashlib.file_digest(asset, "sha256").hexdigest() != hashes[name]:
+                raise SystemExit(f"Public download differs from the release: {name}")
+
+    with ThreadPoolExecutor(max_workers=len(release_files)) as pool:
+        list(pool.map(verify_download, release_files))
 
     formula = Path("tap/Formula/rex-im-select.rb")
     if formula.parent.is_symlink() or formula.is_symlink():
@@ -175,18 +212,21 @@ def update_formula():
     formula.write_text(candidate)
 
 
-match sys.argv[1]:
-    case "preflight":
-        current = find_release() if os.environ["PUBLISH"] == "true" else None
-        reuse = bool(current and not current["draft"])
-        if reuse and sorted(a["name"] for a in current["assets"]) != sorted([*archives, manifest]):
-            raise SystemExit("Unexpected assets on the published release")
-        print(f"reuse={str(reuse).lower()}")
-    case "assemble":
-        check_packages(assemble=True)
-    case "publish":
-        publish()
-    case "tap":
-        update_formula()
-    case _:
-        raise SystemExit("Expected preflight, assemble, publish or tap")
+if __name__ == "__main__":
+    if os.environ.get("TAG") != tag or not re.fullmatch(r"v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", tag):
+        raise SystemExit(f"Expected a stable release tag matching Cargo.toml ({tag})")
+    match sys.argv[1]:
+        case "preflight":
+            current = find_release() if os.environ["PUBLISH"] == "true" else None
+            reuse = bool(current and not current["draft"])
+            if current:
+                asset_hashes(current)
+            print(f"reuse={str(reuse).lower()}")
+        case "assemble":
+            check_packages(assemble=True)
+        case "publish":
+            publish()
+        case "tap":
+            update_formula()
+        case _:
+            raise SystemExit("Expected preflight, assemble, publish or tap")
