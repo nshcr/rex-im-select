@@ -214,6 +214,49 @@ fn private_plugin_input_rejects_bad_or_oversized_frames() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn stream_rejects_expired_frames_before_locking_and_keeps_confirmations_separate() {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        process::Stdio,
+    };
+    let home = tempfile::tempdir().unwrap();
+    let mut frame = json!({
+        "pane":{"pid":1, "host":"00000000-0000-7000-8000-000000000002", "block":BLOCK},
+        "scope":"s", "op":{"name":"get"}, "deadline_ms":0
+    });
+    let mut child = cli()
+        .env("HOME", home.path())
+        .args(["apply", "--stream"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut writer = child.stdin.take().unwrap();
+    let mut replies = BufReader::new(child.stdout.take().unwrap()).lines();
+    writeln!(writer, "{frame}").unwrap();
+    assert_eq!(replies.next().unwrap().unwrap(), r#"{"error":true}"#);
+    let path = home.path().join(".rex-im-select/lock");
+    assert!(!path.exists());
+
+    frame["deadline_ms"] = json!(u64::MAX);
+    frame["confirm"] = json!(true);
+    rejected(apply(&[], &frame.to_string()), "requires a stream");
+    writeln!(writer, "{frame}").unwrap();
+    assert_eq!(replies.next().unwrap().unwrap(), r#"{"confirm":true}"#);
+    // A short invalid reply must not consume the next request.
+    writeln!(writer, "0\n{frame}").unwrap();
+    assert_eq!(replies.next().unwrap().unwrap(), r#"{"error":true}"#);
+    assert_eq!(replies.next().unwrap().unwrap(), r#"{"confirm":true}"#);
+    let lock = fs::File::open(path).unwrap();
+    lock.try_lock().unwrap();
+    writeln!(writer, "true").unwrap();
+    assert_eq!(replies.next().unwrap().unwrap(), r#"{"error":true}"#);
+    drop(writer);
+    assert!(child.wait().unwrap().success());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn desktop_stream_bounds_each_request_and_stops_at_eof() {
     for (frames, responses, ok) in [
         ("{}\n{invalid}\n".to_owned(), 2, true),

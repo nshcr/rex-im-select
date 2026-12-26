@@ -220,14 +220,14 @@ impl Input {
         })
     }
 
-    fn select(&self, id: &str, rex_pid: Option<i32>) -> Result<()> {
+    fn select(&self, id: &str, rex_pid: Option<i32>, check: &dyn Fn() -> Result<()>) -> Result<()> {
         // In some IMEs an earlier switch updated the menu bar alone. Give the
         // focused app a chance to re-activate even the already-selected mode.
         if std::env::var_os("REX_IM_SELECT_TIS_ONLY").as_deref() != Some("1".as_ref())
             // Switching *out* of an IME can also leave the first key marked
             // even when the keyboard input source already reports a direct layout.
             && (Self::current_id()? != id || self.kind() == SourceKind::InputMethod)
-            && focus::select(self, rex_pid)
+            && focus::select(self, rex_pid, check)?
             && wait_for(id)? == id
         {
             return Ok(());
@@ -240,6 +240,7 @@ impl Input {
         if let Some(pid) = rex_pid {
             check_focus(pid)?;
         }
+        check()?;
         let status = unsafe { TISSelectInputSource(self.0.as_CFTypeRef()) };
         ensure!(
             status == 0,
@@ -303,12 +304,12 @@ impl Backend for Mac {
         })
     }
 
-    fn select(&mut self, id: &str) -> Result<()> {
+    fn select(&mut self, id: &str, check: &dyn Fn() -> Result<()>) -> Result<()> {
         request(|| {
             let rex_pid = self.rex_pid;
             for input in self.inputs()? {
                 if input.id()? == id {
-                    return input.select(id, rex_pid);
+                    return input.select(id, rex_pid, check);
                 }
             }
             bail!("no enabled macOS keyboard input source with ID {id:?}")

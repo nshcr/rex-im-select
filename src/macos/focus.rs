@@ -71,11 +71,7 @@ fn focused_pid() -> Option<pid_t> {
     (ok && pid > 0).then_some(pid)
 }
 
-pub(super) fn select(input: &Input, rex_pid: Option<pid_t>) -> bool {
-    try_select(input, rex_pid).is_some()
-}
-
-fn try_select(input: &Input, rex_pid: Option<pid_t>) -> Option<()> {
+fn prepare(input: &Input, rex_pid: Option<pid_t>) -> Option<(CFType, CFData)> {
     let flatten = symbol!(c"_CreateFlattenedInputSource", Flatten);
     let remote_port = symbol!(c"CFMessagePortCreatePerProcessRemote", RemotePort);
     let pid = focused_pid()?;
@@ -97,11 +93,23 @@ fn try_select(input: &Input, rex_pid: Option<pid_t>) -> Option<()> {
         return None;
     }
     // Retain the Create result for the whole synchronous TSM request.
-    let _port = unsafe { CFType::wrap_under_create_rule(port.cast()) };
+    Some((unsafe { CFType::wrap_under_create_rule(port.cast()) }, data))
+}
+
+pub(super) fn select(
+    input: &Input,
+    rex_pid: Option<pid_t>,
+    check: &dyn Fn() -> anyhow::Result<()>,
+) -> anyhow::Result<bool> {
+    let Some((port, data)) = prepare(input, rex_pid) else {
+        return Ok(false);
+    };
+    // Cancellation during AppKit startup must also prevent the TIS fallback.
+    check()?;
     let mut reply = ptr::null();
     let status = unsafe {
         CFMessagePortSendRequest(
-            port,
+            port.as_CFTypeRef().cast_mut().cast(),
             7,
             data.as_concrete_TypeRef(),
             0.3,
@@ -111,10 +119,7 @@ fn try_select(input: &Input, rex_pid: Option<pid_t>) -> Option<()> {
         )
     };
     let reply = (!reply.is_null()).then(|| unsafe { CFData::wrap_under_create_rule(reply) });
-    if status != kCFMessagePortSuccess {
-        return None;
-    }
-    reply.is_none_or(accepted).then_some(())
+    Ok(status == kCFMessagePortSuccess && reply.is_none_or(accepted))
 }
 
 fn accepted(data: CFData) -> bool {

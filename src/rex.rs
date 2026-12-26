@@ -232,7 +232,11 @@ fn validate(pane: &crate::model::Pane) -> Result<()> {
 }
 
 #[cfg(any(target_os = "macos", windows))]
-fn execute(bytes: &[u8], check: impl FnOnce(u64) -> Result<()>) -> Result<String> {
+fn execute(
+    bytes: &[u8],
+    confirm: Option<&mut dyn FnMut() -> Result<()>>,
+    check: impl Fn(u64) -> Result<()>,
+) -> Result<String> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Request {
@@ -242,11 +246,21 @@ fn execute(bytes: &[u8], check: impl FnOnce(u64) -> Result<()>) -> Result<String
         // A missing deadline is expired on a stream. Palette calls use rex.exec's timeout.
         #[serde(default)]
         deadline_ms: u64,
+        #[serde(default)]
+        confirm: bool,
     }
     let r: Request = serde_json::from_slice(bytes)?;
     validate(&r.pane)?;
     crate::model::validate_scope(&r.scope)?;
-    let result = crate::host::run_checked(Some(&r.pane), &r.scope, r.op, || check(r.deadline_ms))?;
+    // Reject stale frames before they can queue for the keyboard lock.
+    let check = || check(r.deadline_ms);
+    check()?;
+    let confirm = if r.confirm {
+        Some(confirm.context("pane confirmation requires a stream")?)
+    } else {
+        None
+    };
+    let result = crate::host::run_checked(Some(&r.pane), &r.scope, r.op, confirm, check)?;
     Ok(serde_json::to_string(&result)?)
 }
 
@@ -282,29 +296,46 @@ pub fn apply(stream: bool) -> Result<()> {
     use std::io::{BufRead, Write};
 
     const LIMIT: u64 = 16 * 1024;
-    let mut input = std::io::stdin().lock();
+    let stdin = std::io::stdin();
+    let mut input = stdin.lock().take(LIMIT + 1);
     let mut bytes = Vec::new();
     if !stream {
-        input.take(LIMIT + 1).read_to_end(&mut bytes)?;
+        input.read_to_end(&mut bytes)?;
         ensure!(bytes.len() as u64 <= LIMIT, "oversized Rex input");
-        println!("{}", execute(&bytes, |_| Ok(()))?);
+        println!("{}", execute(&bytes, None, |_| Ok(()))?);
         return Ok(());
     }
 
-    let mut out = std::io::stdout().lock();
-    loop {
-        bytes.clear();
-        let mut frame = input.by_ref().take(LIMIT + 1);
-        if frame.read_until(b'\n', &mut bytes)? == 0 {
-            break;
+    // Requests and confirmations share the same bounded line framing.
+    let mut read_frame = |buf: &mut Vec<u8>| -> Result<bool> {
+        buf.clear();
+        if input.read_until(b'\n', buf)? == 0 {
+            return Ok(false);
         }
         ensure!(
-            bytes.pop() == Some(b'\n'),
+            buf.pop() == Some(b'\n'),
             "oversized or incomplete Rex input"
         );
+        input.set_limit(LIMIT + 1);
+        Ok(true)
+    };
+    let mut out = std::io::stdout().lock();
+    let mut ack = Vec::new();
+    while read_frame(&mut bytes)? {
         // Keep Output opaque to Lua. Never include OS errors in a remote reply.
         let started = Instant::now();
-        let reply = match execute(&bytes, |deadline| check_stream(&input, started, deadline)) {
+        let mut confirm = || {
+            out.write_all(b"{\"confirm\":true}\n")?;
+            out.flush()?;
+            ensure!(
+                read_frame(&mut ack)? && ack == b"true",
+                "invalid pane confirmation"
+            );
+            Ok(())
+        };
+        let reply = match execute(&bytes, Some(&mut confirm), |deadline| {
+            check_stream(&stdin, started, deadline)
+        }) {
             Ok(output) => serde_json::json!({"output":output}),
             Err(_) => serde_json::json!({"error":true}),
         };

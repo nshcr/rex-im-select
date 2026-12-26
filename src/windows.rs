@@ -292,7 +292,7 @@ impl Backend for Windows {
             .collect())
     }
 
-    fn select(&mut self, target: &str) -> Result<()> {
+    fn select(&mut self, target: &str, check: &dyn Fn() -> Result<()>) -> Result<()> {
         let hkl = self
             .layouts()?
             .iter()
@@ -310,6 +310,7 @@ impl Backend for Windows {
         if current as u32 == hkl as u32 {
             return Ok(());
         }
+        check()?;
         // SAFETY: the target comes from the system's own layout list and
         // the message goes only to the verified focused window. Posting
         // succeeds even if the application later rejects the request.

@@ -1,5 +1,5 @@
 use crate::model::{Operation, Output, Snapshot, Source, SourceKind};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 
 pub trait Backend {
     fn current(&mut self) -> Result<String>;
@@ -8,7 +8,8 @@ pub trait Backend {
     fn preferred_layout(&mut self) -> Result<Option<String>> {
         Ok(None)
     }
-    fn select(&mut self, id: &str) -> Result<()>;
+    /// Recheck before a delayed native request, including any fallback.
+    fn select(&mut self, id: &str, check: &dyn Fn() -> Result<()>) -> Result<()>;
 }
 
 fn require_enabled(sources: &[Source], id: &str) -> Result<()> {
@@ -36,28 +37,36 @@ fn command_layout(backend: &mut dyn Backend, sources: &[Source], current: &str) 
         .context("no ASCII keyboard layout enabled")
 }
 
-/// Resolve an operation without changing the keyboard. The host can reserve
-/// a slot only for a real change and persist it only after selection succeeds.
 pub struct Plan {
     target: Option<String>,
-    pub snapshot: Option<Snapshot>,
     output: Output,
 }
 
 impl Plan {
-    pub fn apply(self, backend: &mut dyn Backend) -> Result<(Output, Option<Snapshot>)> {
+    pub fn apply(
+        self,
+        backend: &mut dyn Backend,
+        check: impl Fn() -> Result<()>,
+    ) -> Result<Output> {
+        check()?;
         if let Some(id) = self.target {
-            backend.select(&id)?;
+            backend.select(&id, &check)?;
         }
-        Ok((self.output, self.snapshot))
+        Ok(self.output)
     }
 }
 
-pub fn plan(backend: &mut dyn Backend, pending: Option<&Snapshot>, op: Operation) -> Result<Plan> {
+/// Resolve the keyboard action and next snapshot separately. The host can
+/// stage the write now and publish it only after selection succeeds.
+pub fn plan(
+    backend: &mut dyn Backend,
+    pending: Option<&Snapshot>,
+    op: Operation,
+) -> Result<(Plan, Option<Snapshot>)> {
     use Operation::*;
+    let mut next = pending.cloned();
     let mut plan = Plan {
         target: None,
-        snapshot: pending.cloned(),
         output: Output::Done,
     };
     match op {
@@ -83,60 +92,54 @@ pub fn plan(backend: &mut dyn Backend, pending: Option<&Snapshot>, op: Operation
         Save {} => {
             let saved = backend.current()?;
             require_enabled(&backend.list()?, &saved)?;
-            plan.snapshot = Some(Snapshot {
+            next = Some(Snapshot {
                 saved,
                 forced: None,
             });
         }
-        Forget {} => plan.snapshot = None,
+        Forget {} => next = None,
         Ascii {} | Normal { .. } => {
             let current = backend.current()?;
             let sources = backend.list()?;
-            let remember = matches!(op, Normal { .. });
-            let target = match op {
+            let target = match &op {
                 Normal { id: Some(id) } => {
-                    require_enabled(&sources, &id)?;
-                    id
+                    require_enabled(&sources, id)?;
+                    id.clone()
                 }
                 _ => command_layout(backend, &sources, &current)?,
             };
-            if current != target {
-                if remember {
-                    let saved = pending
+            let switching = current != target;
+            match op {
+                Normal { .. } if switching => {
+                    let saved = next
                         .filter(|s| s.forced.as_ref() == Some(&current))
-                        .map_or(current, |s| s.saved.clone());
+                        .map_or(current, |s| s.saved);
                     require_enabled(&sources, &saved)?;
-                    plan.snapshot = Some(Snapshot {
+                    next = Some(Snapshot {
                         saved,
                         forced: Some(target.clone()),
                     });
                 }
-                plan.target = Some(target);
-            } else if remember && pending.is_some_and(|s| s.overridden(&current)) {
                 // A manual choice supersedes an earlier automatic switch.
-                plan.snapshot = None;
+                Normal { .. } => next = next.filter(|s| !s.overridden(&current)),
+                _ => {}
             }
+            plan.target = switching.then_some(target);
         }
         Insert {} | Restore {} => {
             let manual = matches!(op, Restore {});
-            let Some(snapshot) = pending else {
-                if manual {
-                    bail!("no saved input source in this scope");
+            if let Some(snapshot) = next.take_if(|s| manual || s.forced.is_some()) {
+                let current = backend.current()?;
+                if (manual || !snapshot.overridden(&current)) && current != snapshot.saved {
+                    require_enabled(&backend.list()?, &snapshot.saved)?;
+                    plan.target = Some(snapshot.saved);
                 }
-                return Ok(plan);
-            };
-            if !manual && snapshot.forced.is_none() {
-                return Ok(plan);
+            } else {
+                ensure!(!manual, "no saved input source in this scope");
             }
-            let current = backend.current()?;
-            if (manual || !snapshot.overridden(&current)) && current != snapshot.saved {
-                require_enabled(&backend.list()?, &snapshot.saved)?;
-                plan.target = Some(snapshot.saved.clone());
-            }
-            plan.snapshot = None;
         }
     }
-    Ok(plan)
+    Ok((plan, next))
 }
 
 impl Snapshot {
@@ -155,7 +158,8 @@ mod tests {
         state: &mut Option<Snapshot>,
         op: Operation,
     ) -> Result<Output> {
-        let (out, next) = plan(backend, state.as_ref(), op)?.apply(backend)?;
+        let (action, next) = plan(backend, state.as_ref(), op)?;
+        let out = action.apply(backend, || Ok(()))?;
         *state = next;
         Ok(out)
     }
@@ -211,7 +215,7 @@ mod tests {
         fn preferred_layout(&mut self) -> Result<Option<String>> {
             Ok(self.preferred.map(str::to_owned))
         }
-        fn select(&mut self, id: &str) -> Result<()> {
+        fn select(&mut self, id: &str, _: &dyn Fn() -> Result<()>) -> Result<()> {
             self.switches += 1;
             ensure!(!self.failed, "unavailable");
             self.id = id.into();

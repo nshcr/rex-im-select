@@ -12,6 +12,7 @@ local function announce()
   local owner = panes.clients(rex, {"app"}).apps[keyboard.label]
   stream.send({kind = "ready", host_id = host.host_id, version = version.rex_version,
                api_revision = host.api_revision, app = owner or nil, conflict = owner == false})
+  return owner
 end
 
 local function connected()

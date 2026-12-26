@@ -59,7 +59,7 @@ fn home() -> Result<PathBuf> {
     Ok(dir)
 }
 
-fn lock(dir: &Path) -> Result<File> {
+fn lock(dir: &Path, confirm: Option<&mut dyn FnMut() -> Result<()>>) -> Result<File> {
     let mut opts = File::options();
     opts.create(true).read(true).write(true).truncate(false);
     #[cfg(unix)]
@@ -78,13 +78,22 @@ fn lock(dir: &Path) -> Result<File> {
     let until = Instant::now() + Duration::from_millis(250);
     loop {
         match file.try_lock() {
-            Ok(()) => return Ok(file),
+            Ok(()) => break,
             Err(TryLockError::WouldBlock) if Instant::now() < until => {
                 std::thread::sleep(Duration::from_millis(5));
             }
             Err(err) => return Err(err).context("input source lock unavailable"),
         }
     }
+    if let Some(confirm) = confirm {
+        // The visible pane lives on another server. Never hold the keyboard
+        // lock across its RPC or queue behind another switch after approval.
+        file.unlock()?;
+        confirm()?;
+        file.try_lock()
+            .context("keyboard busy after pane confirmation")?;
+    }
+    Ok(file)
 }
 
 pub fn current_token() -> Result<String> {
@@ -102,16 +111,14 @@ pub fn current_token() -> Result<String> {
 fn execute(
     backend: &mut dyn engine::Backend,
     op: Operation,
-    check: impl FnOnce() -> Result<()>,
+    check: impl Fn() -> Result<()>,
 ) -> Result<Output> {
-    let plan = engine::plan(backend, None, op)?;
-    check()?;
-    let (output, _) = plan.apply(backend)?;
-    Ok(output)
+    let (plan, _) = engine::plan(backend, None, op)?;
+    plan.apply(backend, check)
 }
 
 pub fn run(pane: Option<&Pane>, scope: &str, op: Operation) -> Result<Output> {
-    run_checked(pane, scope, op, || Ok(()))
+    run_checked(pane, scope, op, None, || Ok(()))
 }
 
 /// Recheck a revocable request after potentially slow lock acquisition,
@@ -120,14 +127,15 @@ pub fn run_checked(
     pane: Option<&Pane>,
     scope: &str,
     op: Operation,
-    check: impl FnOnce() -> Result<()>,
+    confirm: Option<&mut dyn FnMut() -> Result<()>>,
+    check: impl Fn() -> Result<()>,
 ) -> Result<Output> {
     use Operation::*;
     if pane.is_none() && matches!(op, Get {} | List {}) {
         return execute(&mut Keyboard::default(), op, check);
     }
     let dir = home()?;
-    let _lock = lock(&dir)?;
+    let _lock = lock(&dir, confirm)?;
     let mut keyboard = match pane {
         Some(pane) => Keyboard::for_rex(pane.pid)?,
         None => Keyboard::default(),
@@ -159,15 +167,10 @@ fn load(path: &Path) -> Result<Slots> {
     }
 }
 
-fn persist(path: &Path, records: &Slots) -> Result<()> {
-    if records.is_empty() {
-        fs::remove_file(path)?;
-    } else {
-        let mut temp = NamedTempFile::new_in(path.parent().context("missing state directory")?)?;
-        serde_json::to_writer(&mut temp, records)?;
-        temp.persist(path)?;
-    }
-    Ok(())
+fn stage(dir: &Path, records: &Slots) -> Result<NamedTempFile> {
+    let mut temp = NamedTempFile::new_in(dir)?;
+    serde_json::to_writer(&mut temp, records)?;
+    Ok(temp)
 }
 
 fn stored(
@@ -176,7 +179,7 @@ fn stored(
     pane: Option<&Pane>,
     scope: &str,
     op: Operation,
-    check: impl FnOnce() -> Result<()>,
+    check: impl Fn() -> Result<()>,
 ) -> Result<Output> {
     // Keep scope names inside JSON so case-insensitive APFS cannot merge them.
     let (path, key) = match pane {
@@ -187,37 +190,39 @@ fn stored(
         None => (dir.join("local.json"), scope.to_owned()),
     };
     let mut records = load(&path)?;
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
     let old = records.get(&key).map(|r| &r.state);
-    let plan = engine::plan(backend, old, op)?;
-    let changed = plan.snapshot.as_ref() != old;
-    // Check capacity before touching the keyboard. Never expire explicit saves.
-    if old.is_none() && plan.snapshot.is_some() {
-        let cutoff = now.saturating_sub(30 * 86400);
-        records.retain(|_, r| r.state.forced.is_none() || r.updated >= cutoff);
-        ensure!(
-            records.len() < LIMIT,
-            "too many pending input source restores"
-        );
+    let (plan, next) = engine::plan(backend, old, op)?;
+    if next.as_ref() == old {
+        return plan.apply(backend, check);
     }
-    check()?;
-    let (out, state) = plan.apply(backend)?;
-    if changed {
-        if let Some(state) = state {
-            records.insert(
-                key,
-                Pending {
-                    state,
-                    updated: now,
-                },
+    if let Some(state) = next {
+        let updated = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        if old.is_none() {
+            // Never expire explicit saves.
+            let cutoff = updated.saturating_sub(30 * 86400);
+            records.retain(|_, r| r.state.forced.is_none() || r.updated >= cutoff);
+            ensure!(
+                records.len() < LIMIT,
+                "too many pending input source restores"
             );
-        } else {
-            records.remove(&key);
         }
-        persist(&path, &records)?;
+        records.insert(key, Pending { state, updated });
+    } else {
+        records.remove(&key);
+    }
+    // Catch creation and write failures before switching. A cancellation or
+    // failed selection drops the temporary file and keeps the old record.
+    let temp = (!records.is_empty())
+        .then(|| stage(dir, &records))
+        .transpose()?;
+    let out = plan.apply(backend, check)?;
+    if let Some(temp) = temp {
+        temp.persist(path)?;
+    } else {
+        fs::remove_file(path)?;
     }
     Ok(out)
 }
@@ -247,7 +252,7 @@ mod tests {
                 })
                 .collect())
         }
-        fn select(&mut self, id: &str) -> Result<()> {
+        fn select(&mut self, id: &str, _: &dyn Fn() -> Result<()>) -> Result<()> {
             self.0 = id.into();
             Ok(())
         }
@@ -262,6 +267,26 @@ mod tests {
         op: Operation,
     ) -> Result<Output> {
         super::stored(backend, dir, pane, scope, op, || Ok(()))
+    }
+
+    #[test]
+    fn hosted_confirmation_releases_the_lock_and_never_queues_twice() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path();
+        let mut competing = None;
+        let attempt = lock(
+            dir,
+            Some(&mut || {
+                competing = Some(lock(dir, None)?);
+                Ok(())
+            }),
+        );
+        assert!(competing.is_some(), "confirmation held the keyboard lock");
+        assert!(attempt.is_err(), "the confirmed pane lost its turn");
+        drop(competing);
+        let guard = lock(dir, Some(&mut || Ok(())))?;
+        drop(guard);
+        Ok(())
     }
 
     #[test]
@@ -284,6 +309,16 @@ mod tests {
             assert_eq!(kb.0, "abc");
             assert_eq!(load(&path)?["s"].state.saved, "zh");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_snapshot_write_cannot_leave_the_keyboard_switched() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path().join("missing");
+        let mut kb = Keyboard("zh".into());
+        assert!(stored(&mut kb, &dir, None, "vim", Normal { id: None }).is_err());
+        assert_eq!(kb.0, "zh");
         Ok(())
     }
 
@@ -382,7 +417,7 @@ mod tests {
                 )
             })
             .collect::<Slots>();
-        persist(&path, &records)?;
+        stage(dir, &records)?.persist(&path)?;
         assert!(stored(&mut kb, dir, None, "new", Normal { id: None }).is_err());
         assert_eq!(kb.0, "zh");
         let mut direct = Keyboard("abc".into());
@@ -390,7 +425,7 @@ mod tests {
         assert_eq!(load(&path)?.len(), LIMIT);
         stored(&mut kb, dir, None, "new", Status {})?;
         records.get_mut("0").unwrap().state.forced = Some("abc".into());
-        persist(&path, &records)?;
+        stage(dir, &records)?.persist(&path)?;
         stored(&mut kb, dir, None, "new", Normal { id: None })?;
         assert_eq!(kb.0, "abc");
         let loaded = load(&path)?;
