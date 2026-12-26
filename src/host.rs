@@ -304,7 +304,7 @@ mod tests {
         assert!(!path.exists());
         assert_eq!(kb.0, "zh");
         stored(&mut kb, dir, None, "s", Normal { id: None })?;
-        for op in [Insert {}, Forget {}] {
+        for op in [Insert {}, Forget {}, Finish { id: None }] {
             assert!(super::stored(&mut kb, dir, None, "s", op, reject).is_err());
             assert_eq!(kb.0, "abc");
             assert_eq!(load(&path)?["s"].state.saved, "zh");
@@ -340,13 +340,13 @@ mod tests {
     }
 
     #[test]
-    fn exiting_editor_discards_only_its_snapshot_without_switching() -> Result<()> {
+    fn finishing_an_editor_leaves_other_scopes_intact() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let dir = tmp.path();
         let mut kb = Keyboard("zh".into());
         stored(&mut kb, dir, None, "shell", Save {})?;
         stored(&mut kb, dir, None, "vim", Normal { id: None })?;
-        stored(&mut kb, dir, None, "vim", Forget {})?;
+        stored(&mut kb, dir, None, "vim", Finish { id: None })?;
         stored(&mut kb, dir, None, "vim", Insert {})?;
         assert_eq!(kb.0, "abc");
         stored(&mut kb, dir, None, "shell", Restore {})?;
@@ -420,6 +420,9 @@ mod tests {
         stage(dir, &records)?.persist(&path)?;
         assert!(stored(&mut kb, dir, None, "new", Normal { id: None }).is_err());
         assert_eq!(kb.0, "zh");
+        stored(&mut kb, dir, None, "new", Finish { id: None })?;
+        assert_eq!(kb.0, "abc");
+        kb.0 = "zh".into();
         let mut direct = Keyboard("abc".into());
         stored(&mut direct, dir, None, "new", Normal { id: None })?;
         assert_eq!(load(&path)?.len(), LIMIT);

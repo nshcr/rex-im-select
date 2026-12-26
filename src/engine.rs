@@ -98,11 +98,11 @@ pub fn plan(
             });
         }
         Forget {} => next = None,
-        Ascii {} | Normal { .. } => {
+        Ascii {} | Normal { .. } | Finish { .. } => {
             let current = backend.current()?;
             let sources = backend.list()?;
             let target = match &op {
-                Normal { id: Some(id) } => {
+                Normal { id: Some(id) } | Finish { id: Some(id) } => {
                     require_enabled(&sources, id)?;
                     id.clone()
                 }
@@ -122,6 +122,7 @@ pub fn plan(
                 }
                 // A manual choice supersedes an earlier automatic switch.
                 Normal { .. } => next = next.filter(|s| !s.overridden(&current)),
+                Finish { .. } => next = next.filter(|s| s.forced.is_none()),
                 _ => {}
             }
             plan.target = switching.then_some(target);
@@ -221,6 +222,35 @@ mod tests {
             self.id = id.into();
             Ok(())
         }
+    }
+
+    #[test]
+    fn finish_checks_the_actual_layout_and_discards_only_automatic_restores() -> Result<()> {
+        let (mut b, mut s) = (Fake::new(), None);
+        run(&mut b, &mut s, Normal { id: None })?;
+        b.id = "ja".into();
+        b.failed = true;
+        assert!(run(&mut b, &mut s, Finish { id: None }).is_err());
+        assert_eq!(s.as_ref().unwrap().saved, "zh");
+        b.failed = false;
+        run(&mut b, &mut s, Finish { id: None })?;
+        assert_eq!(b.id, PREFERRED);
+        assert!(s.is_none());
+        let count = b.switches;
+        run(&mut b, &mut s, Finish { id: None })?;
+        assert_eq!(b.switches, count);
+        run(&mut b, &mut s, Save {})?;
+        run(
+            &mut b,
+            &mut s,
+            Finish {
+                id: Some(ALTERNATIVE.into()),
+            },
+        )?;
+        assert_eq!(b.id, ALTERNATIVE);
+        run(&mut b, &mut s, Restore {})?;
+        assert_eq!(b.id, PREFERRED);
+        Ok(())
     }
 
     #[test]

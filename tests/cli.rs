@@ -124,6 +124,11 @@ fn via_rex(args: &[&str], script: &str) -> (Output, Vec<String>) {
 fn each_operation_uses_one_rex_do_for_lookup_and_dispatch() {
     for (args, op) in [
         (&["normal"][..], json!({"name":"normal"})),
+        (&["finish"], json!({"name":"finish"})),
+        (
+            &["finish", "custom"],
+            json!({"name":"finish","id":"custom"}),
+        ),
         (&["set", "a b"], json!({"name":"set","id":"a b"})),
         (
             &["toggle", "a", "b"],

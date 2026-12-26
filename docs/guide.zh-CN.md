@@ -42,7 +42,7 @@ install -m 755 rex-im-select "$HOME/.local/bin/rex-im-select"
 
 远程使用时，先在获得焦点的 Rex 窗格中运行 `rex-im-select status`。直连会话应显示 `rex/remote`，托管终端应显示 `rex/hosted`。再运行 `rex-im-select list`，确认列出的是手边 Mac 或 Windows 电脑上的输入源。
 
-停用其他自动切换输入法的脚本并重启 Vim 或 Neovim。在插入模式下输入一段中文、日语或韩语，确认上屏后按 Esc，用 `hjkl` 移动光标。观察手边电脑的输入法指示器，此时应已切到直输布局。按 `i` 后应恢复原输入法。如果在普通模式下手动换过布局，插件会保留你的选择。
+停用其他自动切换输入法的脚本并重启 Vim 或 Neovim。在插入模式下输入一段中文、日语或韩语，确认上屏后按 Esc，用 `hjkl` 移动光标。观察手边电脑的输入法指示器，此时应已切到直输布局。按 `i` 后应恢复原输入法。如果在普通模式下手动换过布局，返回插入模式时会保留你的选择。用 `:q` 或 `ZQ` 退出后，Shell 会使用普通模式的布局。
 
 <a id="troubleshooting"></a>
 ## 故障排查
@@ -128,6 +128,7 @@ rex-im-select --scope demo status
 | `get`、`list` | 打印当前输入源 ID，或列出可用输入源。列表的第一列就是 ID。 |
 | `ascii`、`set ID`、`toggle A B` | 选择直输键盘布局、指定输入源，或在当前为 A 时切到 B，其余情况切到 A。 |
 | `normal [ID]`、`insert` | 发生切换时才保存原输入源，重复进入普通模式仍保留最初记录。返回输入模式时恢复一次，期间手动切换过则以手动选择为准。 |
+| `finish [ID]` | 退出编辑器时使用直输布局或指定 ID。只清除当前作用域的自动恢复记录，保留用 `save` 手动保存的记录。 |
 | `save`、`restore`、`forget` | 手动保存、强制恢复或丢弃记录。`insert` 不会消耗手动保存的记录。 |
 | `status` | 查看请求路径、作用域、当前输入源和待恢复的记录。默认作用域与编辑器各自独立。 |
 
@@ -136,7 +137,7 @@ rex-im-select --scope demo status
 <a id="updates"></a>
 ## 更新和移除
 
-在每台安装过的电脑上运行 `brew upgrade rex-im-select`，或用新下载的可执行文件替换原文件。然后分别在各台机器上更新已安装的插件。
+远程使用时，**先更新打字电脑上的命令和 Rex 插件**，让它能处理编辑器退出时的 `finish`，再更新各编辑器端。每台电脑上运行 `brew upgrade rex-im-select`，或用新下载的可执行文件替换原文件，然后更新已安装的集成。
 
 ```sh
 rex-im-select integration update

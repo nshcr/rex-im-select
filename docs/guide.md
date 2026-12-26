@@ -40,7 +40,7 @@ Run `rex-im-select --version` on each machine. Follow the [setup instructions](.
 
 For a remote session, run `rex-im-select status` in the focused Rex pane. Expect `rex/remote` for a direct session or `rex/hosted` for a hosted terminal. Run `rex-im-select list` to confirm you see the input sources on the Mac or Windows PC where you type.
 
-Disable any other input-switching hooks and restart Vim or Neovim. In Insert mode, enter text with a Chinese, Japanese or Korean input method and commit it. Press Esc and move with `hjkl`. Watch the input indicator on the computer where you type. It should switch to a direct layout, then return to the previous input method on `i`. If you pick another layout in Normal mode, the plugin respects that choice.
+Disable any other input-switching hooks and restart Vim or Neovim. In Insert mode, enter text with a Chinese, Japanese or Korean input method and commit it. Press Esc and move with `hjkl`. Watch the input indicator on the computer where you type. It should switch to a direct layout, then return to the previous input method on `i`. If you pick another layout in Normal mode, returning to Insert respects that choice. Quit with `:q` or `ZQ` to leave the shell on your Normal mode layout.
 
 ## Troubleshooting
 
@@ -122,6 +122,7 @@ rex-im-select --scope demo status
 | `get`, `list` | Print the current input source ID or list available sources. Use the first column as the ID. |
 | `ascii`, `set ID`, `toggle A B` | Choose a direct layout, switch to a specific ID, or switch from A to B and otherwise to A. |
 | `normal [ID]`, `insert` | Save only when switching. Repeated Normal events keep the original. Restore once unless you manually chose a different source. |
+| `finish [ID]` | End an editor session on a direct layout or the specified ID. Clear only this scope’s automatic restore, preserving any explicit `save`. |
 | `save`, `restore`, `forget` | Save explicitly, force a restore or discard the record. `insert` leaves explicit saves alone. |
 | `status` | Show route, scope, current ID and pending restore. The default scope is separate from the editor's. |
 
@@ -129,7 +130,7 @@ Put options before the command. Use `--json` for structured output and a unique 
 
 ## Updates
 
-On each computer, run `brew upgrade rex-im-select` or replace the executable with the new download. Then refresh the installed files on that computer.
+For remote use, **update the input computer first**, including its Rex plugin, so it can handle `finish` when you quit an editor. Then update each editor host. On each machine, run `brew upgrade rex-im-select` or replace the executable with the new download, then refresh the installed integrations.
 
 ```sh
 rex-im-select integration update

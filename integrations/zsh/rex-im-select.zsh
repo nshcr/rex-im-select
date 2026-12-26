@@ -14,8 +14,9 @@ typeset -gi _rex_im_select_pending=0
 _rex_im_select_keymap() {
   emulate -L zsh
   # Keep requests ordered even on a remote terminal. Skip unrelated keymaps.
-  if [[ $KEYMAP == vicmd ]] && (( ! _rex_im_select_pending )); then
-    # A lost reply can follow a successful switch. Insert is safe to retry.
+  if [[ $KEYMAP == vicmd ]]; then
+    # A lost insert reply may hide a successful restore. Every new vicmd
+    # entry must check the desktop, even with a restore still pending.
     _rex_im_select_pending=1
     command rex-im-select --scope "$_rex_im_select_scope" normal
   elif [[ $KEYMAP == viins || $KEYMAP == main ]]; then

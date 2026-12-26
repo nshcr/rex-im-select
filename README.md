@@ -20,8 +20,8 @@ Local use works in any terminal on macOS or Windows. No Rex installation is requ
 
 - **Remote switching follows the focused Rex pane.** As you move between development hosts, Rex routes each request to the computer controlling that pane. You can use your usual input method without installing it or configuring local layout IDs on each server.
 - **Automatic layout selection.** The CLI checks the input source type and whether it can type ASCII directly. This works beyond CJK input methods and keeps your current layout when it already works for commands.
-- **Independent restore state.** Each editor process keeps its own record. A manual layout change in Normal mode takes precedence. Quitting clears the record without reactivating the editor's input method in the shell.
-- **One executable.** The bundled hooks can report mode changes with `normal` and `insert`. Launch your editor and shell as usual, without command wrappers or a separate input server to manage.
+- **Independent restore state.** Each editor remembers its own input method. If you switch layouts manually, returning to Insert respects your choice. Quitting checks the current layout and leaves the shell ready for commands.
+- **One executable.** Editor and shell integrations are built in. Use your usual commands without wrappers or a separate input server to manage.
 
 ## Limitations
 

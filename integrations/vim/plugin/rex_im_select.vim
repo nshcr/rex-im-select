@@ -20,8 +20,7 @@ let s:scope = printf('vim-%d-%d', getpid(), localtime())
 let s:source = get(g:, 'rex_im_select_source', '')
 let s:restore = get(g:, 'rex_im_select_restore', 1)
 let s:busy = 0
-let s:last = ''
-let s:pending = []
+let s:pending = ''
 let s:warned = 0
 let s:active = 0
 
@@ -42,7 +41,8 @@ function! s:Dispatch() abort
   if s:busy || empty(s:pending)
     return
   endif
-  let s:last = remove(s:pending, 0)
+  let l:action = s:pending
+  let s:pending = ''
   " An editor can outlive an installation move. Resolve before launch.
   " Never replay a failed job that might have reached the desktop.
   let l:tool = exepath(s:command)
@@ -52,8 +52,8 @@ function! s:Dispatch() abort
   endif
   let l:args = [l:tool]
   if s:restore
-    call extend(l:args, ['--scope', s:scope, s:last])
-    if s:last ==# 'normal' && !empty(s:source)
+    call extend(l:args, ['--scope', s:scope, l:action])
+    if l:action !=# 'insert' && !empty(s:source)
       call add(l:args, s:source)
     endif
   else
@@ -79,16 +79,22 @@ function! s:Dispatch() abort
   endif
 endfunction
 
-function! s:Change(action) abort
+function! s:Change(action, defer = 0) abort
   if !s:active || &buftype ==# 'terminal' || reg_executing() !=# ''
     return
   endif
   if !s:restore && a:action !=# 'normal'
-    let s:pending = []
+    let s:pending = ''
     return
   endif
-  let s:pending = [a:action]
-  call s:Dispatch()
+  let s:pending = a:action
+  if a:defer && s:restore && !s:busy && exists('*timer_start')
+    " CmdlineLeave precedes command execution. Let a quit replace Normal
+    " with Finish without parsing command text or delaying Esc.
+    call timer_start(0, {timer -> s:Dispatch()})
+  else
+    call s:Dispatch()
+  endif
 endfunction
 
 function! s:Start() abort
@@ -103,22 +109,22 @@ function! s:Start() abort
 endfunction
 
 function! s:Stop() abort
-  if !s:active || empty(s:last)
+  if !s:active || !exists('s:job')
     return
   endif
   let s:active = 0
   if s:restore
-    " A slow insert may still be restoring the IME when the user quits.
-    " Finish the return to Normal before discarding this editor's snapshot.
-    let s:pending = s:last ==# 'insert' ? ['normal', 'forget'] : ['forget']
-    let l:budget = s:busy || len(s:pending) > 1 ? 4.5 : 2.5
+    " A lost reply or manual switch makes the last requested mode unreliable.
+    " Let the desktop check the actual layout after any in-flight job.
+    let s:pending = 'finish'
+    let l:budget = s:busy ? 4.5 : 2.5
     call s:Dispatch()
     let l:start = reltime()
     while s:busy && reltimefloat(reltime(l:start)) < l:budget
       sleep 5m
     endwhile
   endif
-  let s:pending = []
+  let s:pending = ''
   if s:busy && has('nvim')
     " Vim stops jobs on exit. Neovim may otherwise wait for a stale switch.
     call jobstop(s:job)
@@ -130,7 +136,7 @@ augroup rex_im_select
   autocmd VimEnter * call <SID>Start()
   autocmd InsertEnter * call <SID>Change('insert')
   autocmd InsertLeave * call <SID>Change('normal')
-  autocmd CmdlineLeave [:/?] call <SID>Change('normal')
+  autocmd CmdlineLeave [:/?] call <SID>Change('normal', getcmdtype() ==# ':')
   autocmd VimLeavePre * call <SID>Stop()
 augroup END
 

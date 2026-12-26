@@ -53,6 +53,11 @@ pub enum Operation {
     },
     /// Undo a Normal switch once unless the user changed the source
     Insert {},
+    /// Leave the editor on the command layout and clear its automatic restore
+    Finish {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
     /// Remember the current source for an explicit restore
     Save {},
     /// Force restore and consume the saved source
