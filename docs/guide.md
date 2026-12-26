@@ -136,9 +136,9 @@ rex-im-select integration update
 rex-im-select integration status
 ```
 
-Updates preserve the host list. Restart affected editors and shells to load new plugin code. If you moved the executable, run the update from its new location. This also refreshes managed VSCodeVim commands. Vim, Neovim and Zsh Vi can find a replacement on their existing `PATH`. An absolute command configured in Vim stays pinned.
+Updates preserve the host list. Restart affected editors and shells to load new plugin code. If you moved the executable, invoke the new absolute path for the update, even if an old symlink still works. This also refreshes managed VSCodeVim commands. Vim, Neovim and Zsh Vi can find a replacement on their existing `PATH`. An absolute command configured in Vim stays pinned.
 
-**Check the running Rex plugin on the input computer.** Files marked `current` are up to date on disk. A `stale` runtime still uses different settings or a missing executable. For `stale`, `inactive` or `stopped`, follow the commands shown by `rex-im-select integration status rex`. Run `rex config reload` only after `rex config check` succeeds. Then retry `rex-im-select status` in the original pane.
+**Check the running Rex plugin on the input computer.** Files marked `current` are up to date on disk. A palette-only installation needs no running manager. A `stale` runtime still uses different settings or a missing executable. For `stale`, `inactive` or `stopped`, follow the commands shown by `rex-im-select integration status rex`. Run `rex config reload` only after `rex config check` succeeds. Then retry `rex-im-select status` in the original pane.
 
 If the runtime is `unverified`, check that `rex` is on `PATH` and that the local server is reachable. The installer never starts or reloads Rex. It skips the live check for conflicting `unmanaged` files and previews that would change the configuration. For scripts, `--json` reports `rex_runtime`, `rex_reload_required` and `rex_next_steps` alongside `files`.
 

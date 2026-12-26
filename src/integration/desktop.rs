@@ -55,12 +55,9 @@ fn tool() -> Result<String> {
         .map(PathBuf::from)
         .filter(|p| p.is_absolute() && matches(p));
     // During a move, an older alias on PATH may still point at this binary.
-    let path = match invoked {
-        Some(link) if link.is_symlink() => link,
-        _ => find(env!("CARGO_BIN_NAME"), matches)
-            .or(invoked)
-            .unwrap_or(running),
-    };
+    let path = invoked
+        .or_else(|| find(env!("CARGO_BIN_NAME"), matches))
+        .unwrap_or(running);
     path.into_os_string()
         .into_string()
         .map_err(|_| anyhow::anyhow!("executable path is not UTF-8"))
@@ -129,7 +126,6 @@ struct LiveConfig {
     config_id: Option<String>,
     tool_available: Option<bool>,
     running: bool,
-    hosts: Vec<serde::de::IgnoredAny>,
 }
 
 fn local_server(value: &str) -> bool {
@@ -143,7 +139,7 @@ fn local_server(value: &str) -> bool {
         && (!value.starts_with("unix://") || value.starts_with("unix:///"));
 }
 
-fn runtime(rex: &Path, expected: &str) -> &'static str {
+fn runtime(rex: &Path, expected: &str, needs_manager: bool) -> &'static str {
     // Never follow a host alias or a network address to inspect this desktop.
     if !rex.is_absolute()
         || env::var_os("REX_SERVER").is_some_and(|v| !local_server(&v.to_string_lossy()))
@@ -161,7 +157,9 @@ fn runtime(rex: &Path, expected: &str) -> &'static str {
     };
     match (live.config_id.as_deref(), live.tool_available) {
         (Some(id), Some(true)) if id == expected => {
-            if live.running || live.hosts.is_empty() {
+            // The matching ID covers the host list. Rex may re-encode an
+            // empty array as an object when forwarding the status action.
+            if live.running || !needs_manager {
                 "current"
             } else {
                 "stopped"
@@ -253,7 +251,7 @@ impl Args {
                     || (self.dry_run && self.action != Action::Status && r.status != "current"))
         });
         if !skip {
-            plan.rex_runtime = Some(runtime(&rex, &id));
+            plan.rex_runtime = Some(runtime(&rex, &id, !hosts.is_empty()));
         }
         Ok(())
     }

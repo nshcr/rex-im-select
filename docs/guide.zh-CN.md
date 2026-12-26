@@ -143,9 +143,9 @@ rex-im-select integration update
 rex-im-select integration status
 ```
 
-更新会保留授权列表。重启受影响的编辑器和 Shell 以加载新插件。若迁移了程序，用新路径运行更新，已托管的 VSCodeVim 命令也会随之刷新。Vim、Neovim 和 Zsh Vi 能在现有 `PATH` 中查找迁移后的程序。Vim 中显式指定的绝对路径保持固定。
+更新会保留授权列表。重启受影响的编辑器和 Shell 以加载新插件。迁移程序后，即使旧软链仍可用，也请用新入口的绝对路径运行更新，已托管的 VSCodeVim 命令也会随之刷新。Vim、Neovim 和 Zsh Vi 能在现有 `PATH` 中查找迁移后的程序。Vim 中显式指定的绝对路径保持固定。
 
-**在打字电脑上检查运行中的 Rex 插件**。文件显示 `current` 表示磁盘内容已是最新。运行状态为 `stale` 则说明仍在使用其他配置，或原程序已不存在。看到 `stale`、`inactive` 或 `stopped` 时，按 `rex-im-select integration status rex` 的提示操作。只有 `rex config check` 通过后才执行 `rex config reload`，然后回到原窗格重试 `rex-im-select status`。
+**在打字电脑上检查运行中的 Rex 插件**。文件显示 `current` 表示磁盘内容已是最新。只启用命令面板功能时，无需运行管理进程。运行状态为 `stale` 则说明仍在使用其他配置，或原程序已不存在。看到 `stale`、`inactive` 或 `stopped` 时，按 `rex-im-select integration status rex` 的提示操作。只有 `rex config check` 通过后才执行 `rex config reload`，然后回到原窗格重试 `rex-im-select status`。
 
 若显示 `unverified`，检查 `PATH` 中是否有 `rex`、本机服务是否可达。安装器不会自行启动或重载 Rex。遇到 `unmanaged` 文件冲突、预览会改变配置的操作时，会跳过运行状态检查。使用脚本时，`--json` 除了 `files` 还会返回 `rex_runtime`、`rex_reload_required` 和 `rex_next_steps`。
 

@@ -253,12 +253,13 @@ fn explicit_install_entry_wins_over_an_old_alias_to_the_same_binary() {
     let root = tmp.path();
     let old = root.join("old");
     let new = root.join("new bin");
-    for dir in [&old, &new] {
-        fs::create_dir(dir).unwrap();
-        symlink(BIN, dir.join("rex-im-select")).unwrap();
-    }
-    let run = |dir: &Path, action: &str| {
-        let output = Command::new(dir.join("rex-im-select"))
+    fs::create_dir(&old).unwrap();
+    fs::create_dir(&new).unwrap();
+    let entry = new.join("rex-im-select");
+    symlink(&entry, old.join("rex-im-select")).unwrap();
+    symlink(BIN, &entry).unwrap();
+    let run = |exe: &Path, action: &str| {
+        let output = Command::new(exe)
             .args(["integration", action, "rex", "vscode"])
             .env_clear()
             .env("HOME", root)
@@ -267,16 +268,30 @@ fn explicit_install_entry_wins_over_an_old_alias_to_the_same_binary() {
             .unwrap();
         assert!(output.status.success(), "{output:?}");
     };
-    run(&old, "install");
-    run(&new, "update");
-    for path in [
-        ".config/rex/init.lua",
-        "Library/Application Support/Code/User/settings.json",
-    ] {
-        let content = fs::read_to_string(root.join(path)).unwrap();
-        assert!(content.contains("new bin/rex-im-select"), "{content}");
-        assert!(!content.contains("old/rex-im-select"));
-    }
+    let check = |expected: &str, rejected: &str| {
+        for path in [
+            ".config/rex/init.lua",
+            "Library/Application Support/Code/User/settings.json",
+        ] {
+            let content = fs::read_to_string(root.join(path)).unwrap();
+            assert!(
+                content.contains(&format!("{expected}/rex-im-select")),
+                "{content}"
+            );
+            assert!(
+                !content.contains(&format!("{rejected}/rex-im-select")),
+                "{content}"
+            );
+        }
+    };
+    run(Path::new("rex-im-select"), "install");
+    check("old", "new bin");
+    run(&entry, "update");
+    check("new bin", "old");
+    fs::remove_file(&entry).unwrap();
+    fs::copy(BIN, &entry).unwrap();
+    run(&entry, "update");
+    check("new bin", "old");
 }
 
 #[cfg(target_os = "macos")]
@@ -306,13 +321,14 @@ echo '}'
     fs::set_permissions(&rex, fs::Permissions::from_mode(0o700)).unwrap();
     let exe = root.join("rex-im-select");
     symlink(BIN, &exe).unwrap();
-    let invoke = |action: &str, server: &str, json: bool| {
+    let invoke = |args: &[&str], server: &str, json: bool| {
         let mut cmd = Command::new(&exe);
         if json {
             cmd.arg("--json");
         }
         let output = cmd
-            .args(["integration", action, "rex"])
+            .arg("integration")
+            .args(args)
             .env_clear()
             .env("PATH", root)
             .env("HOME", root)
@@ -326,7 +342,7 @@ echo '}'
         String::from_utf8(output.stdout).unwrap()
     };
     let check = |action, server| -> serde_json::Value {
-        serde_json::from_str(&invoke(action, server, true)).unwrap()
+        serde_json::from_str(&invoke(&[action, "rex"], server, true)).unwrap()
     };
     let server = "unix:///tmp/test-rex.sock";
     let reply = root.join("reply");
@@ -334,18 +350,22 @@ echo '}'
     let installed = check("install", server);
     assert_eq!(installed["rex_runtime"], "unverified");
     let saved = fs::read_to_string(&init).unwrap();
-    let config_id = saved
-        .lines()
-        .find_map(|line| line.trim().strip_prefix("config_id = "))
-        .unwrap()
-        .trim_end_matches(',');
+    let config_id = |text: &str| -> String {
+        let id = text
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("config_id = "))
+            .unwrap()
+            .trim_end_matches(',');
+        serde_json::from_str(id).unwrap()
+    };
+    // Rex re-encodes empty arrays as objects when forwarding an action result.
     let status = |id: &str, available| {
         serde_json::json!({
-            "running":false, "hosts":[], "config_id":id, "tool_available":available
+            "running":false, "hosts":{}, "config_id":id, "tool_available":available
         })
         .to_string()
     };
-    let id: String = serde_json::from_str(config_id).unwrap();
+    let id = config_id(&saved);
     fs::write(&reply, status(&id, true)).unwrap();
     let current = check("status", server);
     assert_eq!(current["rex_runtime"], "current");
@@ -371,7 +391,7 @@ echo '}'
                     .iter()
                     .all(|f| f["status"] == "current")
             );
-            assert!(invoke(action, server, false).contains("rex config reload"));
+            assert!(invoke(&[action, "rex"], server, false).contains("rex config reload"));
             assert_eq!(fs::read_to_string(&init).unwrap(), saved);
         }
     }
@@ -403,6 +423,15 @@ echo '}'
     assert!(limited.status.success(), "{limited:?}");
     assert_eq!(fs::read_to_string(&init).unwrap(), saved);
     assert_eq!(fs::read_to_string(&probes).unwrap(), before);
+
+    // A trusted host requires a running manager even with no reported links.
+    fs::remove_file(root.join("forwarded")).unwrap();
+    invoke(&["update", "rex", "--host", "dev"], server, true);
+    let id = config_id(&fs::read_to_string(&init).unwrap());
+    fs::write(&reply, status(&id, true)).unwrap();
+    let stopped = check("status", server);
+    assert_eq!(stopped["rex_runtime"], "stopped");
+    assert_eq!(stopped["rex_reload_required"], true);
 }
 
 #[cfg(any(target_os = "macos", windows))]
